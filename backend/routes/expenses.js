@@ -1,31 +1,33 @@
-const router   = require("express").Router();
-const { Expense, Account, MerchantMapping, toDecimal128, decimalToNumber } = require("../models");
+const router = require("express").Router();
+const { Expense, MerchantMapping } = require("../models");
 const { parseTransactionSMS } = require("../utils/transactionParser");
-const { syncLegacyLiquid } = require("./accounts");
+const ledgerService = require("../services/financialLedgerService");
 
 // GET /api/expenses
 router.get("/", async (req, res) => {
   try {
     const USER = req.auth.userId;
-    const { type, category, from, to, accountId, page = 1, limit = 50 } = req.query;
-    
-    const filter = { userId: USER };
-    if (type)     filter.type     = type;
+    const { type, category, from, to, accountId, page = 1, limit = 100 } = req.query;
+
+    const filter = { userId: USER, isDeleted: { $ne: true } };
+    if (type) filter.type = type;
     if (category) filter.category = category;
     if (accountId) filter.accountId = accountId;
     if (from || to) {
       filter.date = {};
       if (from) filter.date.$gte = new Date(from);
-      if (to)   filter.date.$lte = new Date(to);
+      if (to) filter.date.$lte = new Date(to);
     }
     const expenses = await Expense.find(filter)
-      .sort({ date: -1 })
+      .sort({ date: -1, createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(Number(limit))
       .populate("accountId", "name type currentBalance");
     const total = await Expense.countDocuments(filter);
     res.json({ expenses, total, page: Number(page) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // POST /api/expenses
@@ -39,48 +41,48 @@ router.post("/", async (req, res) => {
       amount,
       type = "need",
       notes = "",
-      accountId,
-      obligationId,
-      splitExpenseId,
+      accountId = null,
+      syncWithAccount,
+      confirmBaseline = false,
+      obligationId = null,
+      splitExpenseId = null,
       source = "MANUAL",
       externalReference,
       merchant,
       paymentMethod,
+      idempotencyKey,
+      force = false,
     } = req.body;
 
-    const expense = await Expense.create({
-      userId: USER,
-      date: date ? new Date(date) : new Date(),
-      category: category || "Other",
-      label: label || merchant || "Expense",
-      amount: Number(amount),
-      type,
-      notes,
+    const result = await ledgerService.createTransaction(USER, {
+      transactionType: "EXPENSE",
+      date,
+      amount,
       accountId: accountId || null,
-      obligationId: obligationId || null,
-      splitExpenseId: splitExpenseId || null,
+      syncWithAccount: syncWithAccount !== undefined ? Boolean(syncWithAccount) : Boolean(accountId),
+      confirmBaseline,
+      category: category || "Other",
+      expenseType: type === "want" ? "want" : "need",
+      label: label || merchant || "Expense",
+      notes,
+      obligationId,
+      splitExpenseId,
       source,
-      externalReference: externalReference || "",
-      merchant: merchant || "",
-      paymentMethod: paymentMethod || "OTHER",
+      externalReference,
+      merchant,
+      paymentMethod,
+      idempotencyKey: idempotencyKey || req.headers["idempotency-key"] || "",
+      force,
     });
 
-    // If accountId provided, debit the account
-    if (accountId) {
-      const account = await Account.findOne({ _id: accountId, userId: USER });
-      if (account) {
-        const curBal = decimalToNumber(account.currentBalance);
-        account.currentBalance = toDecimal128(curBal - Number(amount));
-        await account.save();
-        await syncLegacyLiquid(USER);
-      }
-    }
-
-    res.status(201).json(expense);
-  } catch (e) { res.status(400).json({ error: e.message }); }
+    const status = result.idempotentReplay ? 200 : 201;
+    res.status(status).json(result.expense || result.ledgerTransaction);
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message, code: e.code, details: e.details });
+  }
 });
 
-// POST /api/expenses/parse-sms (Phase 3 SMS parser)
+// POST /api/expenses/parse-sms
 router.post("/parse-sms", async (req, res) => {
   try {
     const USER = req.auth.userId;
@@ -90,10 +92,9 @@ router.post("/parse-sms", async (req, res) => {
       return res.status(400).json({ error: "Text is required" });
     }
 
-    // Load custom learned merchant mappings for this user
     const mappings = await MerchantMapping.find({ userId: USER });
     const userMappings = {};
-    mappings.forEach(m => {
+    mappings.forEach((m) => {
       userMappings[m.merchant.toLowerCase()] = m.category;
     });
 
@@ -102,7 +103,6 @@ router.post("/parse-sms", async (req, res) => {
       return res.status(400).json({ error: parsed.error });
     }
 
-    // Check for duplicates
     let isDuplicate = false;
     let duplicateReason = null;
 
@@ -110,6 +110,7 @@ router.post("/parse-sms", async (req, res) => {
       const existing = await Expense.findOne({
         userId: USER,
         externalReference: parsed.data.externalReference,
+        isDeleted: { $ne: true },
       });
       if (existing) {
         isDuplicate = true;
@@ -127,6 +128,7 @@ router.post("/parse-sms", async (req, res) => {
         amount: parsed.data.amount,
         date: { $gte: startOfDay, $lte: endOfDay },
         merchant: parsed.data.merchant,
+        isDeleted: { $ne: true },
       });
 
       if (existingSameDay) {
@@ -148,7 +150,7 @@ router.post("/parse-sms", async (req, res) => {
   }
 });
 
-// POST /api/expenses/quick-add (Confirm and save parsed transaction)
+// POST /api/expenses/quick-add
 router.post("/quick-add", async (req, res) => {
   try {
     const USER = req.auth.userId;
@@ -161,98 +163,68 @@ router.post("/quick-add", async (req, res) => {
       date = new Date(),
       paymentMethod = "UPI",
       accountId,
+      syncWithAccount,
+      confirmBaseline = false,
       source = "SMS_PASTE",
       externalReference,
       notes = "",
       saveMapping = true,
       force = false,
+      idempotencyKey = "",
     } = req.body;
 
-    if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
-      return res.status(400).json({ error: "Valid amount is required" });
-    }
-
-    // Duplicate check if not forced
-    if (!force && externalReference) {
-      const existing = await Expense.findOne({
-        userId: USER,
-        externalReference,
-      });
-      if (existing) {
-        return res.status(409).json({
-          error: "Duplicate transaction detected",
-          duplicate: existing,
-        });
-      }
-    }
-
-    const transaction = await Expense.create({
-      userId: USER,
-      date: new Date(date),
-      category,
-      label: label || merchant || "Quick Transaction",
-      amount: Number(amount),
-      type,
-      notes,
+    const result = await ledgerService.createTransaction(USER, {
+      transactionType: "EXPENSE",
+      date,
+      amount,
       accountId: accountId || null,
+      syncWithAccount: syncWithAccount !== undefined ? Boolean(syncWithAccount) : Boolean(accountId),
+      confirmBaseline,
+      category,
+      expenseType: type === "want" ? "want" : "need",
+      label: label || merchant || "Quick Transaction",
+      notes,
       source,
-      externalReference: externalReference || "",
-      merchant: merchant || "",
+      externalReference,
+      merchant,
       paymentMethod,
+      saveMapping,
+      force,
+      idempotencyKey: idempotencyKey || req.headers["idempotency-key"] || "",
     });
 
-    // Debit account if accountId provided
-    if (accountId) {
-      const account = await Account.findOne({ _id: accountId, userId: USER });
-      if (account) {
-        const curBal = decimalToNumber(account.currentBalance);
-        account.currentBalance = toDecimal128(curBal - Number(amount));
-        await account.save();
-        await syncLegacyLiquid(USER);
-      }
-    }
-
-    // Save learned category mapping if requested
-    if (saveMapping && merchant && merchant.trim().length > 1) {
-      await MerchantMapping.findOneAndUpdate(
-        { userId: USER, merchant: merchant.trim().toLowerCase() },
-        { category },
-        { upsert: true, new: true }
-      );
-    }
-
-    res.status(201).json({
+    res.status(result.idempotentReplay ? 200 : 201).json({
       success: true,
       message: "Transaction recorded successfully",
-      transaction,
+      transaction: result.expense || result.ledgerTransaction,
+      ledgerTransaction: result.ledgerTransaction,
+      idempotentReplay: result.idempotentReplay,
     });
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(e.status || 400).json({ error: e.message, code: e.code, details: e.details });
   }
 });
 
-// PUT /api/expenses/:id
+// PUT /api/expenses/:id - Edit atomically (reverse original effect + apply new effect)
 router.put("/:id", async (req, res) => {
   try {
     const USER = req.auth.userId;
-    const expense = await Expense.findOneAndUpdate(
-      { _id: req.params.id, userId: USER },
-      req.body,
-      { new: true, runValidators: true }
-    );
-    if (!expense) return res.status(404).json({ error: "Not found" });
-    res.json(expense);
-  } catch (e) { res.status(400).json({ error: e.message }); }
+    const result = await ledgerService.editTransaction(USER, req.params.id, req.body);
+    res.json(result.expense || result.ledgerTransaction);
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message, code: e.code, details: e.details });
+  }
 });
 
-// DELETE /api/expenses/:id
+// DELETE /api/expenses/:id - Soft delete + exact balance reversal once
 router.delete("/:id", async (req, res) => {
   try {
     const USER = req.auth.userId;
-    const expense = await Expense.findOneAndDelete({ _id: req.params.id, userId: USER });
-    if (!expense) return res.status(404).json({ error: "Not found" });
-    res.json({ message: "Deleted" });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    const result = await ledgerService.deleteTransaction(USER, req.params.id);
+    res.json({ message: "Deleted", ...result });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message, code: e.code });
+  }
 });
 
 // GET /api/expenses/analytics
@@ -260,44 +232,51 @@ router.get("/analytics", async (req, res) => {
   try {
     const USER = req.auth.userId;
     const agg = await Expense.aggregate([
-      { $match: { userId: USER } },
-      { $group: {
-        _id: {
-          year:  { $year:  "$date" },
-          month: { $month: "$date" },
-          type:  "$type",
+      { $match: { userId: USER, isDeleted: { $ne: true } } },
+      {
+        $group: {
+          _id: {
+            year: { $year: "$date" },
+            month: { $month: "$date" },
+            type: "$type",
+          },
+          total: { $sum: "$amount" },
+          count: { $sum: 1 },
         },
-        total: { $sum: "$amount" },
-        count: { $sum: 1 },
-      }},
+      },
       { $sort: { "_id.year": 1, "_id.month": 1 } },
     ]);
     res.json(agg);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // GET /api/expenses/export
 router.get("/export", async (req, res) => {
   try {
     const USER = req.auth.userId;
-    const expenses = await Expense.find({ userId: USER }).sort({ date: -1 });
-    
-    const headers = "Date,Title,Amount,Type,Category,Merchant,PaymentMethod\n";
-    const rows = expenses.map(e => {
-      const date = new Date(e.date).toISOString().split('T')[0];
-      const title = `"${(e.label || '').replace(/"/g, '""')}"`;
-      const amount = e.amount;
-      const type = e.type;
-      const category = e.category || 'Other';
-      const merchant = `"${(e.merchant || '').replace(/"/g, '""')}"`;
-      const paymentMethod = e.paymentMethod || 'OTHER';
-      return `${date},${title},${amount},${type},${category},${merchant},${paymentMethod}`;
-    }).join("\n");
-    
+    const expenses = await Expense.find({ userId: USER, isDeleted: { $ne: true } }).sort({ date: -1 });
+
+    const headers = "Date,Title,Amount,Type,Category,Merchant,PaymentMethod,BalanceSynced\n";
+    const rows = expenses
+      .map((e) => {
+        const date = new Date(e.date).toISOString().split("T")[0];
+        const title = `"${(e.label || "").replace(/"/g, '""')}"`;
+        const amount = e.amount;
+        const type = e.type;
+        const category = e.category || "Other";
+        const merchant = `"${(e.merchant || "").replace(/"/g, '""')}"`;
+        const paymentMethod = e.paymentMethod || "OTHER";
+        const synced = e.balanceSynced ? "YES" : "NO";
+        return `${date},${title},${amount},${type},${category},${merchant},${paymentMethod},${synced}`;
+      })
+      .join("\n");
+
     const csvContent = headers + rows;
-    
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', 'attachment; filename=expenses.csv');
+
+    res.setHeader("Content-Type", "text/csv");
+    res.setHeader("Content-Disposition", "attachment; filename=expenses.csv");
     res.status(200).send(csvContent);
   } catch (e) {
     res.status(500).json({ error: e.message });

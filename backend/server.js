@@ -76,6 +76,9 @@ app.use("/api/obligations", requireAuth(), require("./routes/obligations"));
 app.use("/api/splits",      requireAuth(), require("./routes/splits"));
 app.use("/api/reports",     requireAuth(), require("./routes/reports"));
 app.use("/api/affordability", requireAuth(), require("./routes/affordability"));
+app.use("/api/ledger",      requireAuth(), require("./routes/ledger"));
+app.use("/api/liabilities", requireAuth(), require("./routes/liabilities"));
+app.use("/api/assets",      requireAuth(), require("./routes/assets"));
 app.use("/api",             requireAuth(), require("./routes/foundation"));
 
 // ── Production Environment Safeguards ─────────────────────────────────────────

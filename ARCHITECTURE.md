@@ -176,10 +176,13 @@ sequenceDiagram
 
 | Service Module | File Path | Core Domain Responsibility |
 | :--- | :--- | :--- |
+| **Financial Ledger Service** | `backend/services/financialLedgerService.js` | Single authoritative ACID accounting engine coordinating `INCOME`, `EXPENSE`, `TRANSFER`, `INVESTMENT_BUY/SALE`, `LOAN_RECEIVED/REPAYMENT`, `DEBT_REPAYMENT_RECEIVED`, manual `BalanceAdjustment` reconciliation, baseline confirmation, idempotency, and edit/soft-delete effect reversals. |
+| **Net Worth Service** | `backend/services/netWorthService.js` | Pure & DB-backed Net Worth engine computing `Bank + Cash + Accrued Current Investments + Other Assets + Unsettled Receivables - Outstanding Liabilities` without double counting. |
+| **ACID DB Transaction Helper** | `backend/services/dbTransaction.js` | Wraps multi-collection mutations in Mongoose replica-set sessions (`session.withTransaction`) with automatic rollback and standalone non-production fallback. |
 | **Affordability Engine** | `backend/services/affordabilityEngine.js` | Computes disposable income, required emergency buffers, full payment affordability, EMI eligibility, and savings roadmaps without writing transactions. |
 | **Budget Engine** | `backend/services/budgetEngine.js` | Calculates custom budget cycle windows (1st-to-last or mid-month e.g., 25th-to-24th), aggregates cycle spend, and computes daily Safe-to-Spend. |
 | **EMI Calculator** | `backend/services/emiCalculator.js` | Deterministic reducing-balance loan arithmetic: $E = P \cdot r \cdot \frac{(1+r)^n}{(1+r)^n - 1}$ and Zero-Interest no-cost EMI scheduling. |
-| **Monthly CA Report Service** | `backend/services/monthlyReportService.js` | Aggregates income, expenses, investments, debts, and category changes across calendar months. Manages provisional vs. finalized report snapshots. |
+| **Monthly CA Report Service** | `backend/services/monthlyReportService.js` | Aggregates income, expenses, investments, debts, Net Worth deltas, and category changes across calendar months. Manages provisional vs. finalized report snapshots. |
 | **Financial Health Engine** | `backend/services/financialHealthService.js` | 100-point deterministic scoring algorithm across 6 pillars (savings, budget discipline, emergency buffer, debt, investing, cash flow). |
 | **Foundation Service** | `backend/services/foundationService.js` | Manages milestone status (emergency fund + health insurance), computes 0-100 Foundation Score, and onboarding status. |
 | **Transaction SMS Parser** | `backend/utils/transactionParser.js` | Regex pattern matching for Indian banking SMS (HDFC, SBI, ICICI, Axis, UPI debit/credit notifications) with learned merchant mapping. |
@@ -248,6 +251,15 @@ flowchart TD
     DecisionMatrix --> Snapshot["Generate Financial Snapshot (Before vs After)"]
     DecisionMatrix --> Alternatives["Compute Savings Timeline & Goal Suggestion"]
 ```
+
+### 7.1 Centralized Ledger & Net Worth Engine (`financialLedgerService.js` + `netWorthService.js`)
+
+All account-linked financial mutations flow through `FinancialLedgerService` inside ACID sessions (`runInTransaction`) using integer-paise arithmetic (`toPaise` / `fromPaise`):
+- `INCOME`, `INVESTMENT_SALE`, `LOAN_RECEIVED`, `DEBT_REPAYMENT_RECEIVED`: credit linked `Account` (`+$amount`) when `syncWithAccount: true`.
+- `EXPENSE`, `INVESTMENT_BUY`, `LOAN_REPAYMENT`: debit linked `Account` (`-$amount`) with conditional `$gte` balance guard (`INSUFFICIENT_FUNDS`).
+- `TRANSFER`: atomically debits source `Account` and credits destination `Account` with zero net worth change.
+- **Edits & Soft-Deletes:** `editTransaction` reverses original `appliedEffects` and applies updated effects inside one transaction; `deleteTransaction` atomically claims `isDeleted: true` once and reverses original effects.
+- **Deterministic Net Worth:** `Total Assets = Bank Balances + Cash + Accrued Current Investments + Other Assets + Unsettled Receivables`; `Net Worth = Total Assets - Outstanding Liabilities`. Historical `Income`/`Expense` records never add onto live `Account` balances, and legacy `Liquid` is used only when zero active `Account` records exist.
 
 ---
 

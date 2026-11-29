@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fmt, SectionTitle, CAT_ICON } from "../shared";
+import { fmt, SectionTitle, CAT_ICON, round2, generateIdempotencyKey } from "../shared";
 import { createObligation, payObligation, deleteObligation } from "../api";
 import { Plus, Check, Trash2, Calendar, CheckCircle2, Clock } from "lucide-react";
 
@@ -16,8 +16,10 @@ export default function ObligationsWidget({ C, currency, obligationsData = [], o
   });
   const [payForm, setPayForm] = useState({
     accountId: "",
+    syncWithAccount: true,
     amount: "",
   });
+  const [payKey, setPayKey] = useState(generateIdempotencyKey);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -56,10 +58,13 @@ export default function ObligationsWidget({ C, currency, obligationsData = [], o
 
   const openPay = (ob) => {
     setShowPayModal(ob);
+    const defaultAccId = accounts[0]?._id || "";
     setPayForm({
-      accountId: accounts[0]?._id || "",
+      accountId: defaultAccId,
+      syncWithAccount: Boolean(defaultAccId),
       amount: ob.remaining > 0 ? ob.remaining : ob.amount,
     });
+    setPayKey(generateIdempotencyKey());
     setError("");
   };
 
@@ -72,9 +77,12 @@ export default function ObligationsWidget({ C, currency, obligationsData = [], o
       await payObligation(showPayModal.id, {
         amount: Number(payForm.amount),
         accountId: payForm.accountId || undefined,
+        syncWithAccount: Boolean(payForm.accountId && payForm.syncWithAccount),
+        idempotencyKey: payKey,
       });
       setShowPayModal(null);
-      onRefresh();
+      setPayKey(generateIdempotencyKey());
+      if (onRefresh) onRefresh();
     } catch (err) {
       setError(err.response?.data?.error || "Failed to record payment");
     } finally {
@@ -457,16 +465,48 @@ export default function ObligationsWidget({ C, currency, obligationsData = [], o
                   </label>
                   <select
                     value={payForm.accountId}
-                    onChange={(e) => setPayForm({ ...payForm, accountId: e.target.value })}
+                    onChange={(e) =>
+                      setPayForm({
+                        ...payForm,
+                        accountId: e.target.value,
+                        syncWithAccount: Boolean(e.target.value),
+                      })
+                    }
                     style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.text }}
                   >
                     <option value="">None / Manual ledger only</option>
-                    {accounts.map(acc => (
+                    {accounts.map((acc) => (
                       <option key={acc._id} value={acc._id}>
                         {acc.name} ({acc.type} - ₹{acc.currentBalance})
                       </option>
                     ))}
                   </select>
+
+                  {payForm.accountId && (() => {
+                    const targetAcc = accounts.find((a) => a._id === payForm.accountId);
+                    if (!targetAcc) return null;
+                    const prev = Number(targetAcc.currentBalance || 0);
+                    const amt = Number(payForm.amount) || 0;
+                    const next = payForm.syncWithAccount ? round2(prev - amt) : prev;
+                    return (
+                      <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, background: C.card, border: `1px solid ${C.border}`, fontSize: 11 }}>
+                        <label style={{ display: "flex", alignItems: "center", gap: 6, color: C.text, cursor: "pointer", marginBottom: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={payForm.syncWithAccount}
+                            onChange={(e) => setPayForm({ ...payForm, syncWithAccount: e.target.checked })}
+                          />
+                          <span>Automatically deduct from account balance</span>
+                        </label>
+                        <div style={{ display: "flex", justifyContent: "space-between", color: C.muted }}>
+                          <span>Previous: {fmt(prev, currency)}</span>
+                          <span style={{ color: next < 0 && payForm.syncWithAccount ? C.red : C.text, fontWeight: 700 }}>
+                            New: {fmt(next, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

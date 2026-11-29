@@ -1,140 +1,128 @@
 const router = require("express").Router();
-const { Stock, MutualFund, FixedDeposit, Liquid, Expense, Account, decimalToNumber } = require("../models");
- 
+const { Expense } = require("../models");
+const { calculateNetWorth } = require("../services/netWorthService");
+
 router.get("/", async (req, res) => {
   try {
-    const USER = req.auth.userId; 
+    const USER = req.auth.userId;
 
-    const [stocks, mfs, fds, liquid, expenses, accounts] = await Promise.all([
-      Stock.find({ userId: USER }),
-      MutualFund.find({ userId: USER }),
-      FixedDeposit.find({ userId: USER }),
-      Liquid.findOne({ userId: USER }),
-      Expense.find({ userId: USER }),
-      Account.find({ userId: USER, isActive: true, isLiquid: true }),
-    ]);
- 
-    // ── Stock metrics ─────────────────────────────────────────────────────────
-    const stockValue    = stocks.reduce((s, st) => s + st.qty * (st.cmp || 0), 0);
-    const stockCost     = stocks.reduce((s, st) => s + st.qty * st.avgPrice, 0);
-    const stockPL       = stockValue - stockCost;
- 
-    // ── MF metrics ────────────────────────────────────────────────────────────
-    const mfValue       = mfs.reduce((s, m) => s + m.currentValue, 0);
-    const mfCost        = mfs.reduce((s, m) => s + m.invested, 0);
-    const mfPL          = mfValue - mfCost;
- 
-    // ── FD metrics ────────────────────────────────────────────────────────────
-    const fdMaturity    = fds.reduce((s, fd) => s + fd.maturityAmount, 0);
-    const fdPrincipal   = fds.reduce((s, fd) => s + fd.principal, 0);
-    const fdInterest    = fdMaturity - fdPrincipal;
- 
-    // ── Cash ──────────────────────────────────────────────────────────────────
-    let liquidBal = 0;
-    if (accounts && accounts.length > 0) {
-      liquidBal = accounts.reduce((sum, acc) => sum + decimalToNumber(acc.currentBalance), 0);
-    } else {
-      liquidBal = liquid?.balance ?? 0;
-    }
- 
-    // ── Expense analytics ─────────────────────────────────────────────────────
     const now = new Date();
-const startOfMonth = new Date(
-  now.getFullYear(),
-  now.getMonth(),
-  1
-);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const startOfNextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-const startOfNextMonth = new Date(
-  now.getFullYear(),
-  now.getMonth() + 1,
-  1
-);
+    const [nw, monthlyExp] = await Promise.all([
+      calculateNetWorth(USER, now),
+      Expense.find({
+        userId: USER,
+        isDeleted: { $ne: true },
+        date: { $gte: startOfMonth, $lt: startOfNextMonth },
+      }),
+    ]);
 
-const monthlyExp = expenses.filter((e) => {
-  const expenseDate = new Date(e.date);
+    const needSpend = monthlyExp
+      .filter((e) => e.type === "need" && e.category !== "Savings")
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
 
-  return (
-    expenseDate >= startOfMonth &&
-    expenseDate < startOfNextMonth
-  );
-});
+    const wantSpend = monthlyExp
+      .filter((e) => e.type === "want" && e.category !== "Savings")
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
 
-const needSpend = monthlyExp
-  .filter((e) => e.type === "need")
-  .reduce(
-    (sum, e) => sum + Number(e.amount || 0),
-    0
-  );
+    const totalAssets = nw.totalAssets || 0;
+    const calcPct = (val) => (totalAssets > 0 ? ((val / totalAssets) * 100).toFixed(1) : "0.0");
 
-const wantSpend = monthlyExp
-  .filter((e) => e.type === "want")
-  .reduce(
-    (sum, e) => sum + Number(e.amount || 0),
-    0
-  );
-
-    const totalMonthlySpend = needSpend + wantSpend;
- 
-    // ── Total wealth ──────────────────────────────────────────────────────────
-    const totalWealth   = liquidBal + stockValue + mfValue + fdMaturity;
-    const totalInvested = stockCost + mfCost + fdPrincipal + liquidBal;
-    const totalPL       = stockPL + mfPL + fdInterest;
- 
     res.json({
       summary: {
-        totalWealth,
-        totalInvested,
-        totalPL,
+        totalWealth: nw.netWorth,
+        netWorth: nw.netWorth,
+        totalAssets: nw.totalAssets,
+        outstandingLiabilities: nw.outstandingLiabilities,
+        totalInvested: nw.totalInvestmentCost,
+        totalPL: nw.totalInvestmentPL,
+        bankBalances: nw.bankBalances,
+        cashBalances: nw.cashBalances,
+        liquidBalance: nw.liquidBalance,
+        nonLiquidAccounts: nw.nonLiquidAccounts,
+        otherAssets: nw.otherAssets.currentValue,
+        receivables: nw.outstandingReceivables,
         allocation: {
-          liquid:       { value: liquidBal,   pct: totalWealth ? ((liquidBal  / totalWealth) * 100).toFixed(1) : "0.0" },
-          stocks:       { value: stockValue,  pct: totalWealth ? ((stockValue / totalWealth) * 100).toFixed(1) : "0.0" },
-          mutualFunds:  { value: mfValue,     pct: totalWealth ? ((mfValue    / totalWealth) * 100).toFixed(1) : "0.0" },
-          fixedDeposits:{ value: fdMaturity,  pct: totalWealth ? ((fdMaturity / totalWealth) * 100).toFixed(1) : "0.0" },
+          liquid: { value: nw.totalCashAndBank, pct: calcPct(nw.totalCashAndBank) },
+          stocks: { value: nw.stocks.currentValue, pct: calcPct(nw.stocks.currentValue) },
+          mutualFunds: { value: nw.mutualFunds.currentValue, pct: calcPct(nw.mutualFunds.currentValue) },
+          fixedDeposits: { value: nw.fixedDeposits.currentValue, pct: calcPct(nw.fixedDeposits.currentValue) },
+          otherAssets: { value: nw.otherAssets.currentValue, pct: calcPct(nw.otherAssets.currentValue) },
+          receivables: { value: nw.outstandingReceivables, pct: calcPct(nw.outstandingReceivables) },
         },
       },
-      stocks:  { value: stockValue,  cost: stockCost,    pl: stockPL,  plPct: stockCost ? ((stockPL/stockCost)*100).toFixed(2) : "0.00" },
-      mf:      { value: mfValue,     cost: mfCost,       pl: mfPL,     plPct: mfCost ? ((mfPL/mfCost)*100).toFixed(2) : "0.00" },
-      fds:     { maturity: fdMaturity, principal: fdPrincipal, interest: fdInterest },
-      expenses:{ needSpend, wantSpend, total: needSpend + wantSpend },
+      netWorthBreakdown: nw,
+      stocks: {
+        value: nw.stocks.currentValue,
+        cost: nw.stocks.investedCost,
+        pl: nw.stocks.pl,
+        plPct: nw.stocks.investedCost ? ((nw.stocks.pl / nw.stocks.investedCost) * 100).toFixed(2) : "0.00",
+      },
+      mf: {
+        value: nw.mutualFunds.currentValue,
+        cost: nw.mutualFunds.investedCost,
+        pl: nw.mutualFunds.pl,
+        plPct: nw.mutualFunds.investedCost ? ((nw.mutualFunds.pl / nw.mutualFunds.investedCost) * 100).toFixed(2) : "0.00",
+      },
+      fds: {
+        currentValue: nw.fixedDeposits.currentValue,
+        maturity: nw.fixedDeposits.maturityValue,
+        principal: nw.fixedDeposits.principal,
+        interest: nw.fixedDeposits.accruedInterest,
+        projectedInterest: nw.fixedDeposits.projectedInterest,
+      },
+      otherAssets: nw.otherAssets,
+      receivables: nw.outstandingReceivables,
+      liabilities: {
+        totalOutstanding: nw.outstandingLiabilities,
+        monthlyEMIs: nw.totalMonthlyLoanEMIs,
+        count: nw.liabilitiesCount,
+      },
+      expenses: { needSpend, wantSpend, total: needSpend + wantSpend },
     });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
- 
+
 // GET /api/summary/projection?monthly=&rate=&years=
 router.get("/projection", (req, res) => {
   try {
     const monthly = Number(req.query.monthly) || 10000;
-    const rate    = Number(req.query.rate)    || 12;      // annual %
-    const years   = Number(req.query.years)   || 20;
- 
-    const r  = rate / 100 / 12;
+    const rate = Number(req.query.rate) || 12;
+    const years = Number(req.query.years) || 20;
+
+    const r = rate / 100 / 12;
     const data = [];
- 
+
     for (let y = 0; y <= years; y++) {
-      const n      = y * 12;
-      const corpus = monthly * (Math.pow(1 + r, n) - 1) / r;
+      const n = y * 12;
+      const corpus = r === 0 ? monthly * n : (monthly * (Math.pow(1 + r, n) - 1)) / r;
       const invested = monthly * n;
       data.push({
-        year:       y,
-        corpus:     Math.round(corpus),
-        invested:   Math.round(invested),
+        year: y,
+        corpus: Math.round(corpus),
+        invested: Math.round(invested),
         wealthGain: Math.round(corpus - invested),
       });
     }
- 
+
     const final = data[years];
     res.json({
       params: { monthly, rate, years },
       projection: data,
       summary: {
-        finalCorpus:   final.corpus,
+        finalCorpus: final.corpus,
         totalInvested: final.invested,
         wealthCreated: final.wealthGain,
-        multiplier:    (final.corpus / final.invested).toFixed(2),
+        multiplier: final.invested ? (final.corpus / final.invested).toFixed(2) : "0.00",
       },
     });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
- 
+
 module.exports = router;

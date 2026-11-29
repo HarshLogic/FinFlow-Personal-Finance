@@ -88,28 +88,25 @@ export default function Chatbot({ isOpen, onClose, C = themes.dark }) {
 
     // 1. Check for data-specific questions
     if (text.includes("my total wealth") || text.includes("how much wealth") || text.includes("current wealth") || text.includes("my net worth")) {
-      if (summaryData?.totalWealth) {
-        return `Based on your portfolio, your Total Wealth is currently \${summaryData.totalWealth.toLocaleString()}!`;
+      const nw = summaryData?.summary?.netWorth ?? summaryData?.summary?.totalWealth ?? summaryData?.totalWealth;
+      if (nw !== undefined) {
+        return `Based on your synchronized ledger, your Net Worth is currently ₹${Number(nw).toLocaleString("en-IN")}!`;
       }
-      return "You currently have a Total Wealth of ₹0. Try adding some investments or income first!";
+      return "You currently have a Net Worth of ₹0. Try adding bank accounts, assets, or investments first!";
     }
     
     if (text.includes("my liquid cash") || text.includes("remaining balance") || text.includes("how much cash")) {
-      if (summaryData?.liquidBal !== undefined) {
-        return `Your remaining Liquid Cash balance is \${summaryData.liquidBal.toLocaleString()}.`;
+      const liq = summaryData?.summary?.liquidBalance ?? summaryData?.summary?.allocation?.liquid?.value ?? summaryData?.liquidBal;
+      if (liq !== undefined) {
+        return `Your remaining Liquid Cash balance across accounts is ₹${Number(liq).toLocaleString("en-IN")}.`;
       }
       return "I couldn't fetch your liquid cash balance at the moment.";
     }
 
-    if (text.includes("my income") || text.includes("total income")) {
-      if (summaryData?.totalIncome !== undefined) {
-        return `You have recorded a total all-time income of \${summaryData.totalIncome.toLocaleString()}.`;
-      }
-    }
-
     if (text.includes("my expenses") || text.includes("total expenses") || text.includes("how much did i spend")) {
-      if (summaryData?.totalExpenses !== undefined) {
-        return `Your total tracked expenses amount to \${summaryData.totalExpenses.toLocaleString()}.`;
+      const exp = summaryData?.expenses?.total ?? summaryData?.totalExpenses;
+      if (exp !== undefined) {
+        return `Your monthly tracked consumption expenses amount to ₹${Number(exp).toLocaleString("en-IN")}.`;
       }
     }
 

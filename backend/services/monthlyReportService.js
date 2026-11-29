@@ -4,10 +4,7 @@ const {
   Account,
   RecurringObligation,
   BudgetCycle,
-  Stock,
   MutualFund,
-  FixedDeposit,
-  SplitExpense,
   MonthlyFinancialReport,
   User,
   FinancialFoundation,
@@ -16,6 +13,7 @@ const {
 
 const { calculateFinancialHealthScore } = require("./financialHealthService");
 const { generateRecommendations } = require("./recommendationEngine");
+const { calculateNetWorth } = require("./netWorthService");
 const { generateMonthlyReportPDF } = require("../utils/pdfGenerator");
 const { generateMonthlyReportCSV } = require("../utils/csvGenerator");
 
@@ -72,14 +70,16 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
   const savingsGoal = decimalToNumber(budgetCycle?.monthlySavingsGoal);
   const safetyBuffer = decimalToNumber(budgetCycle?.minSafetyBuffer);
 
-  // 3. Fetch Income & Expenses within this month
+  // 3. Fetch Operating Income & Expenses within this month (excluding soft-deleted records)
   const [incomes, expenses] = await Promise.all([
     Income.find({
       userId,
+      isDeleted: { $ne: true },
       date: { $gte: startDate, $lte: endDate },
     }),
     Expense.find({
       userId,
+      isDeleted: { $ne: true },
       date: { $gte: startDate, $lte: endDate },
     }),
   ]);
@@ -139,20 +139,18 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
   largestExpenses.sort((a, b) => b.amount - a.amount);
   const topLargestExpenses = largestExpenses.slice(0, 5);
 
-  // 4. Accounts & Liquid Balances
-  const accounts = await Account.find({ userId, isActive: true });
-  let liquidBalance = 0;
-  if (accounts && accounts.length > 0) {
-    for (const acc of accounts) {
-      if (acc.isLiquid) {
-        liquidBalance += decimalToNumber(acc.currentBalance);
-      }
-    }
-  }
-  liquidBalance = Math.round(liquidBalance * 100) / 100;
+  // 4. Unified Net Worth Engine (Single Source of Truth without double-counting)
+  const [accounts, obligations, mfs, nw, prevReportDoc] = await Promise.all([
+    Account.find({ userId, isActive: true }),
+    RecurringObligation.find({ userId, isActive: true }),
+    MutualFund.find({ userId, isDeleted: { $ne: true } }),
+    calculateNetWorth(userId, endDate),
+    MonthlyFinancialReport.findOne({ userId, year: m === 1 ? y - 1 : y, month: m === 1 ? 12 : m - 1 }),
+  ]);
+
+  const liquidBalance = nw.liquidBalance;
 
   // 5. Fixed Obligations & Bills
-  const obligations = await RecurringObligation.find({ userId, isActive: true });
   let fixedCommitments = 0;
   let pendingBills = 0;
   let recurringSpend = 0;
@@ -161,7 +159,6 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
     const amt = decimalToNumber(ob.amount);
     fixedCommitments += amt;
 
-    // Check if paid in this cycle
     const isPaidInMonth = ob.lastPaidDate && ob.lastPaidDate >= startDate && ob.lastPaidDate <= endDate;
     if (isPaidInMonth) {
       recurringSpend += amt;
@@ -170,33 +167,17 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
     }
   }
 
-  // 6. Investments: Stocks, Mutual Funds, Fixed Deposits
-  const [stocks, mfs, fds] = await Promise.all([
-    Stock.find({ userId }),
-    MutualFund.find({ userId }),
-    FixedDeposit.find({ userId }),
-  ]);
-
-  const stockValue = stocks.reduce((sum, s) => sum + (s.qty * (s.cmp || 0)), 0);
-  const mfValue = mfs.reduce((sum, m) => sum + (m.units * (m.currentNav || 0)), 0);
-  const fdMaturity = fds.reduce((sum, f) => sum + (f.maturityAmount || 0), 0);
+  // 6. Investments & Receivables & Liabilities (from Net Worth Engine)
+  const stockValue = nw.stocks.currentValue;
+  const mfValue = nw.mutualFunds.currentValue;
+  const fdCurrentValue = nw.fixedDeposits.currentValue;
+  const otherAssetsValue = nw.otherAssets.currentValue;
   const activeSIPAmt = mfs.reduce((sum, m) => sum + Number(m.sipAmount || 0), 0);
 
-  const totalInvestments = Math.round((stockValue + mfValue + fdMaturity) * 100) / 100;
-
-  // 7. Outstanding Receivables (SplitExpense peer debts)
-  const pendingSplits = await SplitExpense.find({
-    userId,
-    status: { $in: ["PENDING", "PARTIAL"] },
-  });
-
-  let outstandingReceivables = 0;
-  for (const sp of pendingSplits) {
-    const orig = decimalToNumber(sp.amount);
-    const settled = decimalToNumber(sp.settledAmount);
-    outstandingReceivables += Math.max(0, orig - settled);
-  }
-  outstandingReceivables = Math.round(outstandingReceivables * 100) / 100;
+  const totalInvestments = Math.round((nw.currentInvestmentValues + otherAssetsValue) * 100) / 100;
+  const outstandingReceivables = nw.outstandingReceivables;
+  const totalAssets = nw.totalAssets;
+  const outstandingLiabilities = nw.outstandingLiabilities;
 
   // 8. Financial Summary Calculations
   totalIncome = Math.round(totalIncome * 100) / 100;
@@ -206,7 +187,12 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
   const cashFlow = Math.round((cashInflow - cashOutflow) * 100) / 100;
   const totalSavings = Math.round((totalIncome - totalExpenses) * 100) / 100;
   const savingsRate = totalIncome > 0 ? Math.max(0, (totalSavings / totalIncome) * 100) : 0;
-  const netWorth = Math.round((liquidBalance + stockValue + mfValue + fdMaturity + outstandingReceivables) * 100) / 100;
+  const netWorth = nw.netWorth;
+  const prevNetWorth = prevReportDoc?.financialSummary?.netWorth;
+  const netWorthChange =
+    prevNetWorth !== undefined && prevNetWorth !== null
+      ? Math.round((netWorth - Number(prevNetWorth)) * 100) / 100
+      : totalSavings;
   const remainingDisposableIncome = Math.max(0, totalIncome - totalExpenses - pendingBills);
 
   // 9. Previous Month Data Comparison
@@ -215,8 +201,8 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
   const { startDate: prevStart, endDate: prevEnd, label: prevLabel } = getMonthDateBounds(prevYear, prevMonth);
 
   const [prevIncomes, prevExpenses] = await Promise.all([
-    Income.find({ userId, date: { $gte: prevStart, $lte: prevEnd } }),
-    Expense.find({ userId, date: { $gte: prevStart, $lte: prevEnd } }),
+    Income.find({ userId, isDeleted: { $ne: true }, date: { $gte: prevStart, $lte: prevEnd } }),
+    Expense.find({ userId, isDeleted: { $ne: true }, date: { $gte: prevStart, $lte: prevEnd } }),
   ]);
 
   let prevIncomeTotal = 0;
@@ -354,12 +340,15 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
       totalSavings,
       savingsRate,
       totalInvestments,
+      otherAssets: otherAssetsValue,
+      totalAssets,
+      outstandingLiabilities,
       fixedCommitments,
       pendingBills,
       outstandingReceivables,
       liquidBalance,
       netWorth,
-      netWorthChange: incomeDiffAmt - expenseDiffAmt,
+      netWorthChange,
       remainingDisposableIncome,
     },
     healthScore,
@@ -385,7 +374,8 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
         liquid: liquidBalance,
         stocks: stockValue,
         mutualFunds: mfValue,
-        fixedDeposits: fdMaturity,
+        fixedDeposits: fdCurrentValue,
+        otherAssets: otherAssetsValue,
       },
       emergencyFundMonths: healthScore.breakdown.emergencyFundCoverage.monthsCovered,
       marketDataTimestamp: new Date(),
@@ -398,8 +388,8 @@ async function generateMonthlyReport(userId, year, month, forceRegenerate = fals
       expenseDiff: { amount: expenseDiffAmt, pct: expenseDiffPct },
       savingsDiff: { amount: totalSavings - (prevIncomeTotal - prevExpenseTotal), pct: 0 },
       investmentsDiff: { amount: 0, pct: 0 },
-      netWorthDiff: { amount: incomeDiffAmt - expenseDiffAmt, pct: 0 },
-      healthScoreDiff: 0,
+      netWorthDiff: { amount: netWorthChange, pct: prevNetWorth ? Math.round((netWorthChange / Math.abs(prevNetWorth)) * 100) : 0 },
+      healthScoreDiff: prevReportDoc?.healthScore?.score !== undefined ? healthScore.score - prevReportDoc.healthScore.score : 0,
       categoryChanges,
     },
     recommendations,

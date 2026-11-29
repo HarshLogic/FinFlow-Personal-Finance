@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fmt, SectionTitle } from "../shared";
+import { fmt, SectionTitle, round2, generateIdempotencyKey } from "../shared";
 import { createSplit, settleSplit, deleteSplit } from "../api";
 import { Plus, CheckCircle, Trash2, ArrowDownLeft } from "lucide-react";
 
@@ -25,9 +25,11 @@ export default function WhoOwesMeWidget({
   const [settleForm, setSettleForm] = useState({
     amount: "",
     accountId: "",
+    syncWithAccount: true,
     notes: "",
   });
 
+  const [settleKey, setSettleKey] = useState(generateIdempotencyKey);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -68,11 +70,14 @@ export default function WhoOwesMeWidget({
   const openSettleModal = (split) => {
     setSettleTarget(split);
     const remaining = Math.max(0, (split.amount || 0) - (split.settledAmount || 0));
+    const defaultAccId = accounts[0]?._id || "";
     setSettleForm({
       amount: remaining,
-      accountId: accounts[0]?._id || "",
+      accountId: defaultAccId,
+      syncWithAccount: Boolean(defaultAccId),
       notes: "Settled repayment",
     });
+    setSettleKey(generateIdempotencyKey());
     setError("");
   };
 
@@ -86,10 +91,13 @@ export default function WhoOwesMeWidget({
       await settleSplit(settleTarget._id, {
         amount: Number(settleForm.amount),
         accountId: settleForm.accountId || undefined,
+        syncWithAccount: Boolean(settleForm.accountId && settleForm.syncWithAccount),
         notes: settleForm.notes,
+        idempotencyKey: settleKey,
       });
       setSettleTarget(null);
-      onRefresh();
+      setSettleKey(generateIdempotencyKey());
+      if (onRefresh) onRefresh();
     } catch (err) {
       setError(err.response?.data?.error || "Failed to record settlement");
     } finally {
@@ -472,16 +480,49 @@ export default function WhoOwesMeWidget({
                   </label>
                   <select
                     value={settleForm.accountId}
-                    onChange={(e) => setSettleForm({ ...settleForm, accountId: e.target.value })}
+                    onChange={(e) =>
+                      setSettleForm({
+                        ...settleForm,
+                        accountId: e.target.value,
+                        syncWithAccount: Boolean(e.target.value),
+                      })
+                    }
                     style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.text }}
                   >
                     <option value="">None / Manual ledger only</option>
-                    {accounts.map(acc => (
+                    {accounts.map((acc) => (
                       <option key={acc._id} value={acc._id}>
                         {acc.name} ({acc.type} - ₹{acc.currentBalance})
                       </option>
                     ))}
                   </select>
+
+                  {settleForm.accountId && (() => {
+                    const targetAcc = accounts.find((a) => a._id === settleForm.accountId);
+                    if (!targetAcc) return null;
+                    const prev = Number(targetAcc.currentBalance || 0);
+                    const amt = Number(settleForm.amount) || 0;
+                    const next = settleForm.syncWithAccount ? round2(prev + amt) : prev;
+                    return (
+                      <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, background: C.card, border: `1px solid ${C.border}`, fontSize: 11 }}>
+                        <label style={{ display: "flex", alignItems: "center", gap: 6, color: C.text, cursor: "pointer", marginBottom: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={settleForm.syncWithAccount}
+                            onChange={(e) => setSettleForm({ ...settleForm, syncWithAccount: e.target.checked })}
+                          />
+                          <span>Automatically credit account balance</span>
+                        </label>
+                        <div style={{ display: "flex", justifyContent: "space-between", color: C.muted }}>
+                          <span>Previous: {fmt(prev, currency)}</span>
+                          <span style={{ color: C.green, fontWeight: 700 }}>New: {fmt(next, currency)}</span>
+                        </div>
+                        <div style={{ color: C.muted, marginTop: 2 }}>
+                          Reduces receivable without counting as new income.
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

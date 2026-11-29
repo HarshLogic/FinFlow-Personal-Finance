@@ -9,6 +9,7 @@ const {
   BudgetCycle,
   Liquid,
   FinancialFoundation,
+  Liability,
   toDecimal128,
   decimalToNumber,
 } = require("../models");
@@ -36,22 +37,23 @@ function fmtAmt(amt, curr = "INR") {
 async function getUserFinancialProfile(userId) {
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
-  // 1. Monthly Take-Home Income (last 30 days or recurring budget fallback)
-  const recentIncomes = await Income.find({ userId, date: { $gte: thirtyDaysAgo } });
+  // 1. Monthly Take-Home Income (last 30 days or recurring budget fallback; excludes deleted & non-operating inflows)
+  const recentIncomes = await Income.find({ userId, isDeleted: { $ne: true }, date: { $gte: thirtyDaysAgo } });
   let monthlyIncome = recentIncomes.reduce((sum, inc) => sum + (Number(inc.amount) || 0), 0);
   let incomeSource = "Transactions (last 30 days)";
 
   if (monthlyIncome === 0) {
-    const allIncomes = await Income.find({ userId }).sort({ date: -1 }).limit(10);
+    const allIncomes = await Income.find({ userId, isDeleted: { $ne: true } }).sort({ date: -1 }).limit(10);
     if (allIncomes.length > 0) {
       monthlyIncome = allIncomes.reduce((sum, inc) => sum + (Number(inc.amount) || 0), 0);
       incomeSource = "Historical Income Records";
     }
   }
 
-  // 2. Monthly Essential Expenses (excluding EMIs & fixed obligations)
+  // 2. Monthly Essential Expenses (excluding EMIs & fixed obligations & deleted records)
   const recentNeeds = await Expense.find({
     userId,
+    isDeleted: { $ne: true },
     type: "need",
     date: { $gte: thirtyDaysAgo },
     obligationId: { $exists: false },
@@ -60,15 +62,24 @@ async function getUserFinancialProfile(userId) {
   let expenseSource = "Need-category Expenses (last 30 days)";
 
   if (essentialExpenses === 0) {
-    const allNeeds = await Expense.find({ userId, type: "need", obligationId: { $exists: false } }).limit(20);
+    const allNeeds = await Expense.find({
+      userId,
+      isDeleted: { $ne: true },
+      type: "need",
+      obligationId: { $exists: false },
+    }).limit(20);
     essentialExpenses = allNeeds.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
     if (essentialExpenses > 0) expenseSource = "Historical Need Expenses";
   }
 
-  // 3. Existing Monthly EMIs & Other Unpaid Commitments
-  const activeObligations = await RecurringObligation.find({ userId, isActive: true });
+  // 3. Existing Monthly EMIs & Other Unpaid Commitments (without double-counting linked liabilities)
+  const [activeObligations, activeLiabilities] = await Promise.all([
+    RecurringObligation.find({ userId, isActive: true }),
+    Liability.find({ userId, isDeleted: { $ne: true }, status: { $nin: ["PAID_OFF", "CLOSED"] } }),
+  ]);
   let existingEMIs = 0;
   let otherUnpaidCommitments = 0;
+  const linkedLiabilityIds = new Set();
 
   for (const obl of activeObligations) {
     const amt = decimalToNumber(obl.amount);
@@ -76,7 +87,10 @@ async function getUserFinancialProfile(userId) {
     const title = (obl.title || "").toLowerCase();
     const type = (obl.type || "").toLowerCase();
 
-    if (
+    if (obl.liabilityId) {
+      linkedLiabilityIds.add(String(obl.liabilityId));
+      existingEMIs += amt;
+    } else if (
       cat.includes("loan") ||
       cat.includes("emi") ||
       cat.includes("mortgage") ||
@@ -87,6 +101,12 @@ async function getUserFinancialProfile(userId) {
       existingEMIs += amt;
     } else {
       otherUnpaidCommitments += amt;
+    }
+  }
+
+  for (const lib of activeLiabilities) {
+    if (!linkedLiabilityIds.has(String(lib._id))) {
+      existingEMIs += decimalToNumber(lib.monthlyEMI);
     }
   }
 
@@ -113,7 +133,7 @@ async function getUserFinancialProfile(userId) {
     }
   }
 
-  if (liquidBalance === 0) {
+  if (userAccounts.length === 0) {
     const liquidDoc = await Liquid.findOne({ userId });
     if (liquidDoc && liquidDoc.balance > 0) {
       liquidBalance = Number(liquidDoc.balance) || 0;

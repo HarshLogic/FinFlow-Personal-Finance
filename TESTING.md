@@ -14,16 +14,17 @@ FinFlow enforces a zero-regression, 100% test-passing invariant. Every automated
   ```bash
   cd backend && node --test tests/*.test.js
   ```
-- **Active Suites:** 9 test files / 61 automated test cases.
+- **Active Suites:** 10 test files / 77 automated test cases.
   1. `affordability.test.js`: Full payment vs. EMI decision engine, down payments, debt-to-income limits.
   2. `budgetEngine.test.js`: Mid-month and calendar cycle math, daily safe-to-spend, deficit handling.
   3. `endToEndFlow.test.js`: Master 21-step workflow across entire system lifecycle.
   4. `financialFoundation.test.js`: Foundation score pure math, milestone toggling, 28 financial rules integrity.
-  5. `integrationFlow.test.js`: Multi-account setup, bills, SMS parsing, split debts, settlements.
-  6. `monthlyReport.test.js`: Provisional vs. finalized reporting, PDF binary headers, CSV formula injection mitigation.
-  7. `parser.test.js`: UPI notifications, HDFC/SBI debit cards, salary credits, custom merchant learning.
-  8. `splitsAndAccounts.test.js`: Decimal128 precision arithmetic, bill splitting, partial settlements.
-  9. `summary.test.js`: Total wealth, cost, profit/loss calculations across asset classes.
+  5. `financialLedger.test.js`: Centralized ACID financial ledger, bank sync/un-sync, edit/delete reversals, transfers, investments, loans, debt settlements, balance adjustments, idempotency, concurrency/overdraft guards, transaction rollback, and baseline migration (16 scenarios).
+  6. `integrationFlow.test.js`: Multi-account setup, bills, SMS parsing, split debts, settlements.
+  7. `monthlyReport.test.js`: Provisional vs. finalized reporting, PDF binary headers, CSV formula injection mitigation.
+  8. `parser.test.js`: UPI notifications, HDFC/SBI debit cards, salary credits, custom merchant learning.
+  9. `splitsAndAccounts.test.js`: Decimal128 precision arithmetic, bill splitting, partial settlements.
+  10. `summary.test.js`: Total wealth, cost, profit/loss calculations across asset classes.
 
 ### 2.2 Frontend Test Framework
 - **Runner:** Jest 27+ with React Testing Library (`@testing-library/react`).
@@ -32,10 +33,11 @@ FinFlow enforces a zero-regression, 100% test-passing invariant. Every automated
   ```bash
   cd frontend && CI=true npm test -- --watchAll=false
   ```
-- **Active Suites:** 3 test files / 18 automated test cases.
+- **Active Suites:** 4 test files / 23 automated test cases.
   1. `dashboardComponents.test.jsx`: SafeToSpend card, Accounts widget, Obligations widget, WhoOwesMe widget.
-  2. `milestonesAndRulebook.test.jsx`: Financial milestones page, score ring, Rulebook search, category filtering, rule calculators.
-  3. `newFeatures.test.jsx`: Monthly CA report rendering, purchase simulator decision display, onboarding modal.
+  2. `ledgerSync.test.jsx`: AccountsWidget baseline confirmation & reconciliation preview, QuickPasteModal sync toggle & live delta, ExpenseTracker multi-type ledger & insufficient funds guard, WhoOwesMeWidget settlement sync, Portfolio Loan Repayment principal/interest sync.
+  3. `milestonesAndRulebook.test.jsx`: Financial milestones page, score ring, Rulebook search, category filtering, rule calculators.
+  4. `newFeatures.test.jsx`: Monthly CA report rendering, purchase simulator decision display, onboarding modal.
 
 ---
 

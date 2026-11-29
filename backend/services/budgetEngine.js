@@ -126,9 +126,10 @@ async function calculateSafeToSpend(userId) {
   // 3. Recurring obligations for active cycle
   const obligations = await RecurringObligation.find({ userId, isActive: true });
 
-  // Find all expenses in this cycle that link to an obligation
+  // Find all non-deleted expenses in this cycle that link to an obligation
   const cycleObligationExpenses = await Expense.find({
     userId,
+    isDeleted: { $ne: true },
     date: { $gte: cycleStart, $lte: cycleEnd },
     obligationId: { $ne: null },
   });
@@ -175,6 +176,7 @@ async function calculateSafeToSpend(userId) {
   // 4. Savings already allocated or reserved this cycle
   const savingsExpenses = await Expense.find({
     userId,
+    isDeleted: { $ne: true },
     date: { $gte: cycleStart, $lte: cycleEnd },
     category: "Savings",
   });

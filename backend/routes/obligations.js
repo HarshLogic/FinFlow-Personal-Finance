@@ -1,16 +1,10 @@
 const router = require("express").Router();
 const {
   RecurringObligation,
-  Account,
-  Expense,
   toDecimal128,
-  decimalToNumber,
 } = require("../models");
-const { syncLegacyLiquid } = require("./accounts");
+const ledgerService = require("../services/financialLedgerService");
 
-/**
- * Calculates the next due date based on dueDay and frequency.
- */
 function calculateNextDueDate(dueDay, frequency = "MONTHLY", fromDate = new Date()) {
   const d = new Date(fromDate);
   const year = d.getFullYear();
@@ -65,7 +59,7 @@ router.get("/", async (req, res) => {
 router.post("/", async (req, res) => {
   try {
     const userId = req.auth.userId;
-    const { title, amount, dueDay, category = "Utilities", frequency = "MONTHLY", accountId } = req.body;
+    const { title, amount, dueDay, category = "Utilities", frequency = "MONTHLY", accountId, liabilityId = null } = req.body;
 
     if (!title || amount === undefined || dueDay === undefined) {
       return res.status(400).json({ error: "Title, amount, and dueDay are required" });
@@ -91,6 +85,7 @@ router.post("/", async (req, res) => {
       category,
       frequency,
       accountId: accountId || null,
+      liabilityId: liabilityId || null,
       isActive: true,
       nextDueDate,
     });
@@ -105,7 +100,7 @@ router.post("/", async (req, res) => {
 router.put("/:id", async (req, res) => {
   try {
     const userId = req.auth.userId;
-    const { title, amount, dueDay, category, frequency, accountId, isActive } = req.body;
+    const { title, amount, dueDay, category, frequency, accountId, liabilityId, isActive } = req.body;
 
     const updateData = {};
     if (title !== undefined) updateData.title = title.trim();
@@ -121,6 +116,7 @@ router.put("/:id", async (req, res) => {
     if (category !== undefined) updateData.category = category;
     if (frequency !== undefined) updateData.frequency = frequency;
     if (accountId !== undefined) updateData.accountId = accountId || null;
+    if (liabilityId !== undefined) updateData.liabilityId = liabilityId || null;
     if (isActive !== undefined) updateData.isActive = Boolean(isActive);
 
     const obligation = await RecurringObligation.findOneAndUpdate(
@@ -154,64 +150,23 @@ router.delete("/:id", async (req, res) => {
   }
 });
 
-// POST /api/obligations/:id/pay (Record payment for an obligation)
+// POST /api/obligations/:id/pay (Atomic ledger payment for an obligation)
 router.post("/:id/pay", async (req, res) => {
   try {
     const userId = req.auth.userId;
-    const { accountId, amount, date = new Date(), notes } = req.body;
-
-    const obligation = await RecurringObligation.findOne({ _id: req.params.id, userId, isActive: true });
-    if (!obligation) return res.status(404).json({ error: "Obligation not found" });
-
-    const payAmount = amount !== undefined ? Number(amount) : decimalToNumber(obligation.amount);
-    if (isNaN(payAmount) || payAmount <= 0) {
-      return res.status(400).json({ error: "Invalid payment amount" });
-    }
-
-    const chosenAccountId = accountId || obligation.accountId;
-
-    // 1. Create linked expense
-    const expense = await Expense.create({
-      userId,
-      date: new Date(date),
-      category: obligation.category || "Utilities",
-      label: `Bill: ${obligation.title}`,
-      amount: payAmount,
-      type: "need",
-      obligationId: obligation._id,
-      accountId: chosenAccountId || null,
-      notes: notes || `Paid recurring obligation: ${obligation.title}`,
-      source: "MANUAL",
+    const { accountId, amount, date = new Date(), notes, syncWithAccount, confirmBaseline, idempotencyKey } = req.body;
+    const result = await ledgerService.payObligation(userId, req.params.id, {
+      accountId,
+      amount,
+      date,
+      notes,
+      syncWithAccount,
+      confirmBaseline,
+      idempotencyKey: idempotencyKey || req.headers["idempotency-key"] || "",
     });
-
-    // 2. If accountId provided, debit the account
-    if (chosenAccountId) {
-      const account = await Account.findOne({ _id: chosenAccountId, userId });
-      if (account) {
-        const currentBal = decimalToNumber(account.currentBalance);
-        account.currentBalance = toDecimal128(currentBal - payAmount);
-        await account.save();
-        await syncLegacyLiquid(userId);
-      }
-    }
-
-    // 3. Update obligation lastPaidDate and nextDueDate
-    obligation.lastPaidDate = new Date(date);
-    obligation.lastPaidTransactionId = expense._id;
-    // Advance nextDueDate
-    const nextMonth = new Date(date);
-    nextMonth.setMonth(nextMonth.getMonth() + 1);
-    obligation.nextDueDate = calculateNextDueDate(obligation.dueDay, obligation.frequency, nextMonth);
-    await obligation.save();
-
-    res.json({
-      success: true,
-      message: "Obligation payment recorded successfully",
-      obligation,
-      expense,
-    });
+    res.json(result);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message, code: e.code, details: e.details });
   }
 });
 

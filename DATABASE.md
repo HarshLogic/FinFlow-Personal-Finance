@@ -168,14 +168,39 @@ erDiagram
   - `onboarding`: `{ status: Enum["NOT_STARTED", "COMPLETED", "DISMISSED"], completedAt: Date }`.
 - **Virtuals:** `score` (0, 50, or 100 points).
 
+### 3.10 `LedgerTransaction`
+- **Collection:** `ledgertransactions`
+- **Fields:**
+  - `userId`: `String` (Required, Index), `transactionType`: `Enum["INCOME", "EXPENSE", "TRANSFER", "INVESTMENT_BUY", "INVESTMENT_SALE", "LOAN_RECEIVED", "LOAN_REPAYMENT", "DEBT_REPAYMENT_RECEIVED", "BALANCE_ADJUSTMENT", "OPENING_BALANCE", "RECONCILIATION_BASELINE"]`.
+  - `amount`: `Decimal128`, `date`: `Date`, `accountId` / `toAccountId`: `ObjectId` ref `Account`.
+  - `syncWithAccount` / `balanceSynced`: `Boolean`, `accountBalanceBefore` / `accountBalanceAfter`: `Decimal128`.
+  - `idempotencyKey`: `String` (Sparse Unique Index `{ userId: 1, idempotencyKey: 1 }`).
+  - `appliedEffects`: `[EffectSchema]`, `reversalEffects`: `[EffectSchema]`, `isDeleted`: `Boolean`, `deletedAt`: `Date`.
+
+### 3.11 `BalanceAdjustment`
+- **Collection:** `balanceadjustments`
+- **Fields:** `userId`, `accountId`, `ledgerTransactionId`, `previousBalance`: `Decimal128`, `newBalance`: `Decimal128`, `adjustmentAmount`: `Decimal128`, `adjustmentType`: `Enum["MANUAL_CORRECTION", "OPENING_BALANCE", "RECONCILIATION_BASELINE"]`, `reason`, `date`.
+
+### 3.12 `OtherAsset`
+- **Collection:** `otherassets`
+- **Fields:** `userId`, `name`, `category`: `Enum["GOLD", "REAL_ESTATE", "PPF_EPF", "BONDS", "CRYPTO", "VEHICLE", "OTHER"]`, `investedValue`: `Decimal128`, `currentValue`: `Decimal128`, `linkedAccountId`, `isDeleted`: `Boolean`.
+
+### 3.13 `Liability`
+- **Collection:** `liabilities`
+- **Fields:** `userId`, `name`, `type`: `Enum["HOME_LOAN", "CAR_LOAN", "PERSONAL_LOAN", "EDUCATION_LOAN", "CREDIT_CARD_DEBT", "INFORMAL_LOAN", "OTHER"]`, `principalAmount`: `Decimal128`, `outstandingPrincipal`: `Decimal128`, `totalInterestPaid`: `Decimal128`, `monthlyEMI`: `Decimal128`, `status`: `Enum["ACTIVE", "PAID_OFF", "CLOSED"]`, `isDeleted`: `Boolean`.
+
+### 3.14 `AuditTrail`
+- **Collection:** `audittrails`
+- **Fields:** `userId`, `entityType`, `entityId`, `action`, `beforeState`: `Mixed`, `afterState`: `Mixed`, `effects`: `Mixed`, `timestamp`: `Date`.
+
 ---
 
-## 4. Potential Database Issues & Architectural Risks
+## 4. Database Risk Status & Safeguards
 
-| Risk ID | Category | Description | Severity | Recommended Fix |
-| :--- | :--- | :--- | :--- | :--- |
-| **DB-01** | Inconsistent Precision | `Expense.amount` is `Number`, while `Account.currentBalance` is `Decimal128`. | P2 | Normalize `Expense.amount` and `Income.amount` to `Decimal128`. |
-| **DB-02** | Concurrency / Race Condition | Account debits execute via `account.currentBalance = toDecimal128(curBal - amount); await account.save()`. | P1 | Replace read-modify-write with atomic `$inc: { currentBalance: -amount }` operations. |
-| **DB-03** | Lack of Atomic Sessions | Expense creation and account balance updates occur sequentially without a MongoDB multi-document session transaction. | P1 | Wrap linked financial updates in `await session.withTransaction()`. |
-| **DB-04** | Missing Compound Indexes | `FixedDeposit` and `MutualFund` lack compound indexes on `{ userId: 1, createdAt: -1 }`. | P3 | Add compound indexes to improve portfolio query performance. |
-| **DB-05** | Unbounded Queries | Endpoints like `/api/mutualfunds` and `/api/fds` query without `limit()`. | P2 | Enforce default pagination (`limit(50)`) across all list endpoints. |
+| Risk ID | Category | Description | Status / Mitigation |
+| :--- | :--- | :--- | :--- |
+| **DB-01** | Inconsistent Precision | Legacy `Expense.amount` / `Income.amount` remain `Number` for API compatibility while ledger fields use `Decimal128`. | Normalized via integer-paise arithmetic (`toPaise` / `fromPaise`) in `FinancialLedgerService` and `BalanceAdjustment`. |
+| **DB-02** | Concurrency / Race Condition | Previously read-modify-write balance updates on `Account`. | **RESOLVED:** Atomic conditional `$inc` + `$gte` / `$lte` filters inside `applyAccountDelta` and `SplitExpense` settlement. |
+| **DB-03** | Lack of Atomic Sessions | Previously sequential non-transactional writes across collections. | **RESOLVED:** Wrapped in `runInTransaction` (`session.withTransaction`) across `FinancialLedgerService`. |
+| **DB-04** | Missing Compound Indexes | `FixedDeposit` and `MutualFund` historical list indexes. | P3 index optimization queued for future maintenance. |
+| **DB-05** | Pagination Guards | Enforce pagination (`limit(50)` / `limit(100)`) across high-volume ledger queries. | Enforced in `/api/ledger/transactions` and `/api/expenses`. |

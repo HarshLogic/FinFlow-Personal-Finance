@@ -158,6 +158,19 @@ export const fmt = (n, currency = "INR") => {
 
 export const pct = (v, t) => (t === 0 ? "0.0" : ((v / t) * 100).toFixed(1));
 
+export const round2 = (n) => {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Math.sign(num) * 1e-9) * 100) / 100;
+};
+
+export const generateIdempotencyKey = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `fin_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+};
+
 export const fmtLakh = (n) => {
   const abs = Math.abs(n);
   if (abs >= 10000000) return `₹${(n / 10000000).toFixed(2)}Cr`;

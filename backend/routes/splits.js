@@ -2,11 +2,10 @@ const router = require("express").Router();
 const {
   SplitExpense,
   Expense,
-  Account,
   toDecimal128,
   decimalToNumber,
 } = require("../models");
-const { syncLegacyLiquid } = require("./accounts");
+const ledgerService = require("../services/financialLedgerService");
 
 // GET /api/splits
 router.get("/", async (req, res) => {
@@ -14,7 +13,7 @@ router.get("/", async (req, res) => {
     const userId = req.auth.userId;
     const { status, borrowerName } = req.query;
 
-    const filter = { userId };
+    const filter = { userId, isDeleted: { $ne: true } };
     if (status && status !== "ALL") {
       filter.status = status;
     }
@@ -36,7 +35,7 @@ router.get("/", async (req, res) => {
 router.get("/summary", async (req, res) => {
   try {
     const userId = req.auth.userId;
-    const splits = await SplitExpense.find({ userId });
+    const splits = await SplitExpense.find({ userId, isDeleted: { $ne: true } });
 
     let totalPending = 0;
     let totalSettled = 0;
@@ -57,10 +56,12 @@ router.get("/summary", async (req, res) => {
       }
     }
 
-    const topDebtors = Object.entries(debtorMap).map(([name, amount]) => ({
-      name,
-      amount: Math.round(amount * 100) / 100,
-    })).sort((a, b) => b.amount - a.amount);
+    const topDebtors = Object.entries(debtorMap)
+      .map(([name, amount]) => ({
+        name,
+        amount: Math.round(amount * 100) / 100,
+      }))
+      .sort((a, b) => b.amount - a.amount);
 
     res.json({
       totalPending: Math.round(totalPending * 100) / 100,
@@ -79,6 +80,7 @@ router.post("/", async (req, res) => {
     const userId = req.auth.userId;
     const {
       originalTransactionId,
+      sourceAccountId = null,
       borrowerName,
       amount,
       dueDate,
@@ -97,13 +99,11 @@ router.post("/", async (req, res) => {
 
     let origTxn = null;
     if (originalTransactionId) {
-      origTxn = await Expense.findOne({ _id: originalTransactionId, userId });
+      origTxn = await Expense.findOne({ _id: originalTransactionId, userId, isDeleted: { $ne: true } });
       if (!origTxn) {
         return res.status(404).json({ error: "Original transaction not found" });
       }
 
-      // If adjustOriginalExpense is true:
-      // Adjust original expense so personal expense reflects total - friend share
       if (adjustOriginalExpense) {
         const newPersonalExpense = Math.max(0, origTxn.amount - splitAmount);
         origTxn.amount = newPersonalExpense;
@@ -115,12 +115,14 @@ router.post("/", async (req, res) => {
     const split = await SplitExpense.create({
       userId,
       originalTransactionId: originalTransactionId || null,
+      sourceAccountId: sourceAccountId || origTxn?.accountId || null,
       borrowerName: borrowerName.trim(),
       amount: toDecimal128(splitAmount),
       settledAmount: toDecimal128(0),
       status: "PENDING",
       dueDate: dueDate ? new Date(dueDate) : null,
       notes: notes.trim(),
+      isDeleted: false,
       settlements: [],
     });
 
@@ -141,7 +143,7 @@ router.patch("/:id", async (req, res) => {
     const userId = req.auth.userId;
     const { borrowerName, amount, dueDate, notes, status } = req.body;
 
-    const split = await SplitExpense.findOne({ _id: req.params.id, userId });
+    const split = await SplitExpense.findOne({ _id: req.params.id, userId, isDeleted: { $ne: true } });
     if (!split) return res.status(404).json({ error: "Split not found" });
 
     if (borrowerName !== undefined) split.borrowerName = borrowerName.trim();
@@ -171,13 +173,13 @@ router.patch("/:id", async (req, res) => {
   }
 });
 
-// POST /api/splits/:id/settle
+// POST /api/splits/:id/settle - Atomic repayment synchronized with ledger & account
 router.post("/:id/settle", async (req, res) => {
   try {
     const userId = req.auth.userId;
-    const { amount, accountId, notes = "" } = req.body;
+    const { amount, accountId, syncWithAccount, confirmBaseline = false, notes = "", idempotencyKey = "" } = req.body;
 
-    const split = await SplitExpense.findOne({ _id: req.params.id, userId });
+    const split = await SplitExpense.findOne({ _id: req.params.id, userId, isDeleted: { $ne: true } });
     if (!split) return res.status(404).json({ error: "Split not found" });
 
     const totalAmount = decimalToNumber(split.amount);
@@ -188,60 +190,48 @@ router.post("/:id/settle", async (req, res) => {
       return res.status(400).json({ error: "This debt is already fully settled" });
     }
 
-    // Default to remaining amount if not specified
     const settleAmt = amount !== undefined ? Number(amount) : remainingToSettle;
-    if (isNaN(settleAmt) || settleAmt <= 0) {
+    if (!Number.isFinite(settleAmt) || settleAmt <= 0) {
       return res.status(400).json({ error: "Settlement amount must be positive" });
     }
 
-    if (settleAmt > remainingToSettle + 0.01) {
-      return res.status(400).json({
-        error: `Settlement amount (₹${settleAmt}) exceeds remaining owed (₹${remainingToSettle})`,
-      });
-    }
-
-    // 1. Credit the receiving account if specified
-    if (accountId) {
-      const account = await Account.findOne({ _id: accountId, userId });
-      if (account) {
-        const currentBal = decimalToNumber(account.currentBalance);
-        account.currentBalance = toDecimal128(currentBal + settleAmt);
-        await account.save();
-        await syncLegacyLiquid(userId);
-      }
-    }
-
-    // 2. Update split document
-    const newSettledAmount = Math.round((alreadySettled + settleAmt) * 100) / 100;
-    split.settledAmount = toDecimal128(newSettledAmount);
-    split.status = newSettledAmount >= totalAmount - 0.001 ? "SETTLED" : "PARTIAL";
-
-    split.settlements.push({
-      amount: toDecimal128(settleAmt),
-      settledAt: new Date(),
+    const result = await ledgerService.createTransaction(userId, {
+      transactionType: "DEBT_REPAYMENT_RECEIVED",
+      amount: settleAmt,
+      splitExpenseId: split._id,
       accountId: accountId || null,
-      notes: notes.trim(),
+      syncWithAccount: syncWithAccount !== undefined ? Boolean(syncWithAccount) : Boolean(accountId),
+      confirmBaseline,
+      label: `Repayment from ${split.borrowerName}`,
+      notes: notes || `Settlement received from ${split.borrowerName}`,
+      source: "SPLIT_SETTLE",
+      idempotencyKey: idempotencyKey || req.headers["idempotency-key"] || "",
     });
 
-    await split.save();
+    const updatedSplit = await SplitExpense.findOne({ _id: split._id, userId });
 
     res.json({
       success: true,
       message: `Successfully recorded settlement of ₹${settleAmt}`,
-      split,
+      split: updatedSplit,
+      ledgerTransaction: result.ledgerTransaction,
     });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message, code: e.code, details: e.details });
   }
 });
 
-// DELETE /api/splits/:id
+// DELETE /api/splits/:id - Soft delete to preserve audit records
 router.delete("/:id", async (req, res) => {
   try {
     const userId = req.auth.userId;
-    const split = await SplitExpense.findOneAndDelete({ _id: req.params.id, userId });
+    const split = await SplitExpense.findOneAndUpdate(
+      { _id: req.params.id, userId, isDeleted: { $ne: true } },
+      { $set: { isDeleted: true, deletedAt: new Date() } },
+      { new: true }
+    );
     if (!split) return res.status(404).json({ error: "Split not found" });
-    res.json({ message: "Split deleted successfully" });
+    res.json({ message: "Split deleted successfully", split });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

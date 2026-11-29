@@ -38,8 +38,11 @@
 | Method | Endpoint | Auth | Description | Status Codes |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/accounts` | Bearer | List all active accounts, liquid balances, and total liquid net worth. | 200, 500 |
-| `POST` | `/api/accounts` | Bearer | Create a new checking, savings, wallet, or cash account. | 201, 400 |
-| `PUT` | `/api/accounts/:id` | Bearer | Update account details or adjust balance. Syncs legacy liquid record. | 200, 400, 404 |
+| `GET` | `/api/accounts/:id/history` | Bearer | Fetch account-specific `LedgerTransaction` and `BalanceAdjustment` history. | 200, 404 |
+| `POST` | `/api/accounts` | Bearer | Create a new checking, savings, wallet, or cash account with initial `OPENING_BALANCE` audit record. | 201, 400 |
+| `PUT` | `/api/accounts/:id` | Bearer | Update account details or reconcile balance (`newActualBalance`) via auditable `BalanceAdjustment`. | 200, 400, 404 |
+| `POST` | `/api/accounts/:id/adjust-balance` | Bearer | Record a manual balance correction (`BalanceAdjustment`). Never creates income/expense entries. | 200, 400, 404 |
+| `POST` | `/api/accounts/:id/establish-baseline` | Bearer | Confirm baseline balance on a legacy account (`syncEnabled: true`). | 200, 400, 404 |
 | `DELETE` | `/api/accounts/:id` | Bearer | Soft-deletes account (`isActive: false`). Syncs liquid total. | 200, 404 |
 
 ### 2.4 Budget & Safe-to-Spend (`/api/budget`)
@@ -106,6 +109,35 @@
 | `POST` | `/api/financial-foundation/onboarding/complete`| Bearer | Complete first-login onboarding modal and save initial milestones. | 200, 400 |
 | `POST` | `/api/financial-foundation/onboarding/dismiss` | Bearer | Dismiss onboarding modal (`status: "DISMISSED"`). | 200, 500 |
 | `GET` | `/api/financial-rules` | Bearer | Static catalog of 28 financial rules across 5 categories with formulas. | 200 |
+
+### 2.11 Centralized Financial Ledger & Net Worth (`/api/ledger`)
+| Method | Endpoint | Auth | Description | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/ledger/transactions` | Bearer | List unified ledger entries filtered by `accountId`, `transactionType`, date range, or `includeDeleted`. | 200, 500 |
+| `POST` | `/api/ledger/preview` | Bearer | Non-mutating balance preview (`previousBalance`, `delta`, `expectedNewBalance`, `insufficientFunds`). | 200, 400 |
+| `POST` | `/api/ledger/transactions` | Bearer | Record atomic synchronized/un-synced transaction (`INCOME`, `EXPENSE`, `TRANSFER`, `INVESTMENT_BUY`, `INVESTMENT_SALE`, `LOAN_RECEIVED`, `LOAN_REPAYMENT`, `DEBT_REPAYMENT_RECEIVED`) with `idempotencyKey` support. | 201, 400, 409 |
+| `PUT` | `/api/ledger/transactions/:id` | Bearer | Atomically reverse prior effects and apply updated transaction amount, account, type, or sync flag. | 200, 400, 404 |
+| `DELETE` | `/api/ledger/transactions/:id` | Bearer | Soft-delete ledger entry (`isDeleted: true`) and reverse synced effects once cleanly. | 200, 404, 409 |
+| `GET` | `/api/ledger/net-worth` | Bearer | Live deterministic Net Worth breakdown (`totalAssets`, `outstandingLiabilities`, `netWorth`, FD accrued vs maturity). | 200, 500 |
+| `GET` | `/api/ledger/audit` | Bearer | Fetch immutable `AuditTrail` and `BalanceAdjustment` inspection history. | 200, 500 |
+
+### 2.12 Liabilities & Loans (`/api/liabilities`)
+| Method | Endpoint | Auth | Description | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/liabilities` | Bearer | List all active/paid-off loans and credit debt obligations. | 200, 500 |
+| `POST` | `/api/liabilities` | Bearer | Create liability; optional bank disbursement credit (`creditAccount: true`) via `LOAN_RECEIVED`. | 201, 400 |
+| `POST` | `/api/liabilities/:id/repay` | Bearer | Repay loan splitting `principalAmount` and `interestAmount` (debits bank once; logs interest expense ledger-only). | 200, 400, 404 |
+| `PUT` | `/api/liabilities/:id` | Bearer | Update liability metadata/EMI details. | 200, 404 |
+| `DELETE` | `/api/liabilities/:id` | Bearer | Soft-delete/archive liability (`isDeleted: true`). | 200, 404 |
+
+### 2.13 Other Assets (`/api/assets`)
+| Method | Endpoint | Auth | Description | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/assets` | Bearer | List non-market holdings (Gold, Real Estate, PPF/EPF, Bonds, Crypto, Vehicle). | 200, 500 |
+| `POST` | `/api/assets` | Bearer | Acquire/log asset; optional bank debit (`debitAccount: true`) via `INVESTMENT_BUY`. | 201, 400 |
+| `PUT` | `/api/assets/:id` | Bearer | Update asset valuation or metadata (`currentValue`). | 200, 400, 404 |
+| `POST` | `/api/assets/:id/sell` | Bearer | Partially/fully sell asset via `INVESTMENT_SALE`, crediting linked bank account. | 200, 400, 404 |
+| `DELETE` | `/api/assets/:id` | Bearer | Soft-delete/archive asset (`isDeleted: true`). | 200, 404 |
 
 ---
 

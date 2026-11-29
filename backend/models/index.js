@@ -1,39 +1,66 @@
 const mongoose = require("mongoose");
 const { Schema } = mongoose;
 
-// ── Financial Math Helpers ──────────────────────────────────────────────────
+// ── Financial Math Helpers (Exact Integer Paise/Cents Arithmetic) ─────────────
+const toPaise = (val) => {
+  if (val === null || val === undefined || val === "") return 0;
+  let num = val;
+  if (val && val._bsontype === "Decimal128") {
+    num = parseFloat(val.toString());
+  } else if (typeof val === "object" && val.$numberDecimal) {
+    num = parseFloat(val.$numberDecimal);
+  } else {
+    num = Number(val);
+  }
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Math.sign(num) * 1e-9) * 100);
+};
+
+const fromPaise = (paise) => {
+  if (!Number.isFinite(paise)) return 0;
+  return Number((Math.round(paise) / 100).toFixed(2));
+};
+
+const addMoney = (a, b) => fromPaise(toPaise(a) + toPaise(b));
+const subMoney = (a, b) => fromPaise(toPaise(a) - toPaise(b));
+
 const toDecimal128 = (val) => {
   if (val === null || val === undefined) return mongoose.Types.Decimal128.fromString("0.00");
   if (val && val._bsontype === "Decimal128") return val;
-  const num = Number(val);
-  if (isNaN(num)) return mongoose.Types.Decimal128.fromString("0.00");
+  const num = fromPaise(toPaise(val));
   return mongoose.Types.Decimal128.fromString(num.toFixed(2));
 };
 
 const decimalToNumber = (val) => {
-  if (!val) return 0;
-  if (typeof val === "number") return val;
+  if (val === null || val === undefined) return 0;
+  if (typeof val === "number") return Number.isFinite(val) ? fromPaise(toPaise(val)) : 0;
   if (val._bsontype === "Decimal128" || typeof val.toString === "function") {
-    return parseFloat(val.toString()) || 0;
+    const parsed = parseFloat(val.toString());
+    return Number.isFinite(parsed) ? fromPaise(toPaise(parsed)) : 0;
+  }
+  if (typeof val === "object" && val.$numberDecimal) {
+    const parsed = parseFloat(val.$numberDecimal);
+    return Number.isFinite(parsed) ? fromPaise(toPaise(parsed)) : 0;
   }
   return 0;
 };
 
-const transformDecimal128 = (doc, ret) => {
+const transformDecimal128 = (_doc, ret, _options, depth = 0) => {
+  if (!ret || typeof ret !== "object" || depth > 4) return ret;
   for (const key of Object.keys(ret)) {
-    if (ret[key] && ret[key]._bsontype === "Decimal128") {
-      ret[key] = parseFloat(ret[key].toString());
-    } else if (Array.isArray(ret[key])) {
-      ret[key] = ret[key].map(item => {
-        if (item && typeof item === "object") {
-          for (const subKey of Object.keys(item)) {
-            if (item[subKey] && item[subKey]._bsontype === "Decimal128") {
-              item[subKey] = parseFloat(item[subKey].toString());
-            }
-          }
+    const val = ret[key];
+    if (val && val._bsontype === "Decimal128") {
+      ret[key] = parseFloat(val.toString());
+    } else if (Array.isArray(val)) {
+      ret[key] = val.map((item) => {
+        if (item && item._bsontype === "Decimal128") return parseFloat(item.toString());
+        if (item && typeof item === "object" && !(item instanceof Date)) {
+          return transformDecimal128(null, item, null, depth + 1);
         }
         return item;
       });
+    } else if (val && typeof val === "object" && !(val instanceof Date) && !val._bsontype) {
+      ret[key] = transformDecimal128(null, val, null, depth + 1);
     }
   }
   return ret;
@@ -41,31 +68,51 @@ const transformDecimal128 = (doc, ret) => {
 
 // ── Expense / Transaction ─────────────────────────────────────────────────────
 const expenseSchema = new Schema({
-  userId:            { type: String, required: true, index: true },
-  date:              { type: Date,   required: true },
+  userId:              { type: String, required: true, index: true },
+  date:                { type: Date,   required: true },
   category: {
     type: String,
     enum: ["Food","Travel","Utilities","Shopping","Health","Dining","Rent","Education","OTT","Savings","Other"],
     required: true,
   },
-  label:             { type: String, required: true, trim: true },
-  amount:            { type: Number, required: true, min: 0 },
-  type:              { type: String, enum: ["need","want"], required: true },
-  notes:             { type: String, default: "" },
-  obligationId:      { type: Schema.Types.ObjectId, ref: "RecurringObligation" },
-  accountId:         { type: Schema.Types.ObjectId, ref: "Account" },
-  splitExpenseId:    { type: Schema.Types.ObjectId, ref: "SplitExpense" },
-  source:            { type: String, enum: ["MANUAL", "SMS_PASTE", "IMPORT"], default: "MANUAL" },
-  externalReference: { type: String, trim: true },
-  merchant:          { type: String, trim: true },
-  paymentMethod:     { type: String, trim: true },
+  label:               { type: String, required: true, trim: true },
+  amount:              { type: Number, required: true, min: 0 },
+  type:                { type: String, enum: ["need","want"], required: true },
+  notes:               { type: String, default: "" },
+  obligationId:        { type: Schema.Types.ObjectId, ref: "RecurringObligation" },
+  accountId:           { type: Schema.Types.ObjectId, ref: "Account" },
+  splitExpenseId:      { type: Schema.Types.ObjectId, ref: "SplitExpense" },
+  ledgerTransactionId: { type: Schema.Types.ObjectId, ref: "LedgerTransaction" },
+  source: {
+    type: String,
+    enum: ["MANUAL", "SMS_PASTE", "IMPORT", "OBLIGATION_PAY", "LOAN_INTEREST", "LEDGER"],
+    default: "MANUAL",
+  },
+  externalReference:   { type: String, trim: true },
+  merchant:            { type: String, trim: true },
+  paymentMethod:       { type: String, trim: true },
+  syncWithAccount:     { type: Boolean, default: false },
+  balanceSynced:       { type: Boolean, default: false },
+  syncedAmount: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  idempotencyKey:      { type: String, trim: true },
+  isDeleted:           { type: Boolean, default: false, index: true },
+  deletedAt:           { type: Date, default: null },
 }, { timestamps: true });
 
 expenseSchema.index({ userId: 1, date: -1 });
+expenseSchema.index({ userId: 1, isDeleted: 1, date: -1 });
 expenseSchema.index({ userId: 1, accountId: 1 });
 expenseSchema.index({ userId: 1, obligationId: 1 });
 expenseSchema.index({ userId: 1, externalReference: 1 });
 expenseSchema.index({ userId: 1, splitExpenseId: 1 });
+expenseSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string", $gt: "" } } }
+);
+expenseSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 
 // ── Account ───────────────────────────────────────────────────────────────────
 const accountSchema = new Schema({
@@ -81,9 +128,23 @@ const accountSchema = new Schema({
     required: true,
     default: () => mongoose.Types.Decimal128.fromString("0.00"),
   },
+  openingBalance: {
+    type: Schema.Types.Decimal128,
+    default: null,
+  },
+  baselineBalance: {
+    type: Schema.Types.Decimal128,
+    default: null,
+  },
+  baselineDate:   { type: Date, default: null },
+  syncEnabled:    { type: Boolean, default: false },
+  allowOverdraft: { type: Boolean, default: false },
   currency:       { type: String, default: "INR" },
   isLiquid:       { type: Boolean, default: true },
   isActive:       { type: Boolean, default: true },
+  notes:          { type: String, default: "" },
+  lastReconciledAt: { type: Date, default: null },
+  version:        { type: Number, default: 0 },
 }, { timestamps: true });
 
 accountSchema.index({ userId: 1, isActive: 1 });
@@ -94,6 +155,7 @@ accountSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 const recurringObligationSchema = new Schema({
   userId:                { type: String, required: true, index: true },
   accountId:             { type: Schema.Types.ObjectId, ref: "Account" },
+  liabilityId:           { type: Schema.Types.ObjectId, ref: "Liability", default: null },
   title:                 { type: String, required: true, trim: true },
   amount:                { type: Schema.Types.Decimal128, required: true },
   dueDay:                { type: Number, required: true, min: 1, max: 31 },
@@ -130,10 +192,11 @@ const budgetCycleSchema = new Schema({
 
 budgetCycleSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 
-// ── SplitExpense (Peer Debt) ─────────────────────────────────────────────────
+// ── SplitExpense (Peer Debt / Receivables) ────────────────────────────────────
 const splitExpenseSchema = new Schema({
   userId:                { type: String, required: true, index: true },
   originalTransactionId: { type: Schema.Types.ObjectId, ref: "Expense" },
+  sourceAccountId:       { type: Schema.Types.ObjectId, ref: "Account", default: null },
   borrowerName:          { type: String, required: true, trim: true },
   amount:                { type: Schema.Types.Decimal128, required: true },
   settledAmount: {
@@ -147,17 +210,21 @@ const splitExpenseSchema = new Schema({
   },
   dueDate:               { type: Date },
   notes:                 { type: String, default: "" },
+  isDeleted:             { type: Boolean, default: false, index: true },
+  deletedAt:             { type: Date, default: null },
   settlements: [
     {
-      amount:    { type: Schema.Types.Decimal128, required: true },
-      settledAt: { type: Date, default: Date.now },
-      accountId: { type: Schema.Types.ObjectId, ref: "Account" },
-      notes:     { type: String, default: "" },
+      amount:              { type: Schema.Types.Decimal128, required: true },
+      settledAt:           { type: Date, default: Date.now },
+      accountId:           { type: Schema.Types.ObjectId, ref: "Account" },
+      ledgerTransactionId: { type: Schema.Types.ObjectId, ref: "LedgerTransaction" },
+      notes:               { type: String, default: "" },
     }
   ],
 }, { timestamps: true });
 
 splitExpenseSchema.index({ userId: 1, status: 1 });
+splitExpenseSchema.index({ userId: 1, isDeleted: 1, status: 1 });
 splitExpenseSchema.index({ userId: 1, borrowerName: 1 });
 splitExpenseSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 
@@ -172,20 +239,23 @@ merchantMappingSchema.index({ userId: 1, merchant: 1 }, { unique: true });
 
 // ── Stock Holding ─────────────────────────────────────────────────────────────
 const stockSchema = new Schema({
-  userId:    { type: String, required: true, index: true },
-  ticker:    { type: String, required: true, uppercase: true, trim: true },
-  companyName: { type: String, default: "" },
-  qty:       { type: Number, required: true, min: 0 },
-  avgPrice:  { type: Number, required: true, min: 0 },
-  cmp:       { type: Number, default: 0, min: 0 },
-  sector:    { type: String, default: "Others" },
-  exchange:  { type: String, enum: ["NSE","BSE"], default: "NSE" },
-  buyDate:   { type: Date },
+  userId:          { type: String, required: true, index: true },
+  ticker:          { type: String, required: true, uppercase: true, trim: true },
+  companyName:     { type: String, default: "" },
+  qty:             { type: Number, required: true, min: 0 },
+  avgPrice:        { type: Number, required: true, min: 0 },
+  cmp:             { type: Number, default: 0, min: 0 },
+  sector:          { type: String, default: "Others" },
+  exchange:        { type: String, enum: ["NSE","BSE"], default: "NSE" },
+  buyDate:         { type: Date },
+  linkedAccountId: { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  isDeleted:       { type: Boolean, default: false, index: true },
+  deletedAt:       { type: Date, default: null },
 }, { timestamps: true });
 
-stockSchema.virtual("currentValue").get(function () { return this.qty * this.cmp; });
+stockSchema.virtual("currentValue").get(function () { return this.qty * (this.cmp || this.avgPrice || 0); });
 stockSchema.virtual("investedValue").get(function () { return this.qty * this.avgPrice; });
-stockSchema.virtual("pl").get(function () { return this.qty * (this.cmp - this.avgPrice); });
+stockSchema.virtual("pl").get(function () { return this.qty * ((this.cmp || this.avgPrice || 0) - this.avgPrice); });
 stockSchema.virtual("plPct").get(function () {
   const inv = this.qty * this.avgPrice;
   return inv ? ((this.pl / inv) * 100).toFixed(2) : 0;
@@ -194,37 +264,53 @@ stockSchema.set("toJSON", { virtuals: true });
 
 // ── Mutual Fund ───────────────────────────────────────────────────────────────
 const mutualFundSchema = new Schema({
-  userId:     { type: String, required: true, index: true },
-  name:       { type: String, required: true, trim: true },
-  amcName:    { type: String, default: "" },
-  type:       { type: String, enum: ["Equity","Debt","Hybrid","Index","ELSS"], required: true },
-  invested:   { type: Number, required: true, min: 0 },
-  units:      { type: Number, default: 0 },
-  navAtBuy:   { type: Number, default: 0 },
-  currentNav: { type: Number, default: 0 },
-  startDate:  { type: Date },
-  sipAmount:  { type: Number, default: 0 },
+  userId:          { type: String, required: true, index: true },
+  name:            { type: String, required: true, trim: true },
+  amcName:         { type: String, default: "" },
+  type:            { type: String, enum: ["Equity","Debt","Hybrid","Index","ELSS"], required: true },
+  invested:        { type: Number, required: true, min: 0 },
+  units:           { type: Number, default: 0 },
+  navAtBuy:        { type: Number, default: 0 },
+  currentNav:      { type: Number, default: 0 },
+  startDate:       { type: Date },
+  sipAmount:       { type: Number, default: 0 },
+  linkedAccountId: { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  isDeleted:       { type: Boolean, default: false, index: true },
+  deletedAt:       { type: Date, default: null },
 }, { timestamps: true });
 
-mutualFundSchema.virtual("currentValue").get(function () { return this.units * this.currentNav; });
-mutualFundSchema.virtual("pl").get(function () { return this.units * this.currentNav - this.invested; });
+mutualFundSchema.index({ userId: 1, createdAt: -1 });
+mutualFundSchema.virtual("currentValue").get(function () {
+  if (this.units > 0 && (this.currentNav > 0 || this.navAtBuy > 0)) {
+    return this.units * (this.currentNav || this.navAtBuy);
+  }
+  return this.invested || 0;
+});
+mutualFundSchema.virtual("pl").get(function () { return this.currentValue - this.invested; });
 mutualFundSchema.virtual("plPct").get(function () {
-  return this.invested ? (((this.units * this.currentNav - this.invested) / this.invested) * 100).toFixed(2) : 0;
+  return this.invested ? ((this.pl / this.invested) * 100).toFixed(2) : 0;
 });
 mutualFundSchema.set("toJSON", { virtuals: true });
 
 // ── Fixed Deposit ─────────────────────────────────────────────────────────────
 const fixedDepositSchema = new Schema({
-  userId:    { type: String, required: true, index: true },
-  bank:      { type: String, required: true, trim: true },
-  principal: { type: Number, required: true, min: 0 },
-  rate:      { type: Number, required: true },
-  tenure:    { type: Number, required: true },
-  startDate: { type: Date,   required: true },
-  isRenewable: { type: Boolean, default: false },
-  notes:     { type: String, default: "" },
+  userId:          { type: String, required: true, index: true },
+  bank:            { type: String, required: true, trim: true },
+  principal:       { type: Number, required: true, min: 0 },
+  rate:            { type: Number, required: true },
+  tenure:          { type: Number, required: true },
+  startDate:       { type: Date,   required: true },
+  isRenewable:     { type: Boolean, default: false },
+  notes:           { type: String, default: "" },
+  linkedAccountId: { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  isRedeemed:      { type: Boolean, default: false },
+  redeemedAmount:  { type: Number, default: 0 },
+  redeemedAt:      { type: Date, default: null },
+  isDeleted:       { type: Boolean, default: false, index: true },
+  deletedAt:       { type: Date, default: null },
 }, { timestamps: true });
 
+fixedDepositSchema.index({ userId: 1, startDate: -1 });
 fixedDepositSchema.virtual("maturityDate").get(function () {
   const d = new Date(this.startDate);
   d.setMonth(d.getMonth() + this.tenure);
@@ -238,10 +324,230 @@ fixedDepositSchema.virtual("maturityAmount").get(function () {
       Math.pow(1 + this.rate / (100 * compoundsPerYear), compoundsPerYear * n),
   );
 });
+fixedDepositSchema.virtual("currentValue").get(function () {
+  if (this.isRedeemed || this.isDeleted) return 0;
+  const now = new Date();
+  const start = new Date(this.startDate);
+  if (isNaN(start.getTime()) || now <= start) return Number(this.principal || 0);
+  const maturity = this.maturityDate;
+  if (now >= maturity) return this.maturityAmount;
+  const elapsedYears = Math.max(0, (now.getTime() - start.getTime()) / (1000 * 60 * 60 * 24 * 365.25));
+  const compoundsPerYear = 4;
+  const accrued = Math.round(
+    this.principal * Math.pow(1 + this.rate / (100 * compoundsPerYear), compoundsPerYear * elapsedYears)
+  );
+  return Math.min(this.maturityAmount, Math.max(Number(this.principal || 0), accrued));
+});
 fixedDepositSchema.virtual("interestEarned").get(function () {
   return this.maturityAmount - this.principal;
 });
 fixedDepositSchema.set("toJSON", { virtuals: true });
+
+// ── Other Assets (Gold, Real Estate, PPF, EPF, Bonds, Crypto) ─────────────────
+const otherAssetSchema = new Schema({
+  userId:          { type: String, required: true, index: true },
+  name:            { type: String, required: true, trim: true },
+  category: {
+    type: String,
+    enum: ["GOLD", "REAL_ESTATE", "PPF_EPF", "BONDS", "CRYPTO", "VEHICLE", "OTHER"],
+    default: "OTHER",
+  },
+  investedValue: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  currentValue: {
+    type: Schema.Types.Decimal128,
+    required: true,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  linkedAccountId: { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  valuationDate:   { type: Date, default: Date.now },
+  isDeleted:       { type: Boolean, default: false, index: true },
+  deletedAt:       { type: Date, default: null },
+  notes:           { type: String, default: "" },
+}, { timestamps: true });
+
+otherAssetSchema.index({ userId: 1, isDeleted: 1, createdAt: -1 });
+otherAssetSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
+
+// ── Liabilities (Loans, Credit Card Debt, Mortgages) ──────────────────────────
+const liabilitySchema = new Schema({
+  userId:     { type: String, required: true, index: true },
+  name:       { type: String, required: true, trim: true },
+  type: {
+    type: String,
+    enum: ["HOME_LOAN", "CAR_LOAN", "PERSONAL_LOAN", "EDUCATION_LOAN", "CREDIT_CARD_DEBT", "INFORMAL_LOAN", "OTHER"],
+    default: "PERSONAL_LOAN",
+  },
+  lenderName: { type: String, trim: true, default: "" },
+  principalAmount: {
+    type: Schema.Types.Decimal128,
+    required: true,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  outstandingPrincipal: {
+    type: Schema.Types.Decimal128,
+    required: true,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  interestRate: { type: Number, default: 0, min: 0 },
+  monthlyEMI: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  totalInterestPaid: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  linkedAccountId: { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  startDate:  { type: Date, default: Date.now },
+  dueDate:    { type: Date, default: null },
+  status: {
+    type: String,
+    enum: ["ACTIVE", "PAID_OFF", "CLOSED"],
+    default: "ACTIVE",
+  },
+  isDeleted:  { type: Boolean, default: false, index: true },
+  deletedAt:  { type: Date, default: null },
+  notes:      { type: String, default: "" },
+}, { timestamps: true });
+
+liabilitySchema.index({ userId: 1, isDeleted: 1, status: 1 });
+liabilitySchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
+
+// ── Centralized Financial Ledger Transaction ──────────────────────────────────
+const ledgerEffectSchema = new Schema({
+  targetCollection: { type: String, required: true },
+  targetId:         { type: Schema.Types.ObjectId, required: true },
+  field:            { type: String, required: true },
+  delta:            { type: Schema.Types.Decimal128, required: true },
+  previousValue:    { type: Schema.Types.Decimal128, default: null },
+  newValue:         { type: Schema.Types.Decimal128, default: null },
+}, { _id: false });
+
+const ledgerTransactionSchema = new Schema({
+  userId:          { type: String, required: true, index: true },
+  transactionType: {
+    type: String,
+    enum: [
+      "INCOME",
+      "EXPENSE",
+      "TRANSFER",
+      "INVESTMENT_BUY",
+      "INVESTMENT_SALE",
+      "LOAN_RECEIVED",
+      "LOAN_REPAYMENT",
+      "DEBT_REPAYMENT_RECEIVED",
+      "BALANCE_ADJUSTMENT",
+      "OPENING_BALANCE",
+      "RECONCILIATION_BASELINE",
+    ],
+    required: true,
+    index: true,
+  },
+  date:            { type: Date, required: true, default: Date.now },
+  amount: {
+    type: Schema.Types.Decimal128,
+    required: true,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  principalAmount: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  interestAmount: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  accountId:       { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  toAccountId:     { type: Schema.Types.ObjectId, ref: "Account", default: null },
+  syncWithAccount: { type: Boolean, default: true },
+  balanceSynced:   { type: Boolean, default: false },
+  accountBalanceBefore:   { type: Schema.Types.Decimal128, default: null },
+  accountBalanceAfter:    { type: Schema.Types.Decimal128, default: null },
+  toAccountBalanceBefore: { type: Schema.Types.Decimal128, default: null },
+  toAccountBalanceAfter:  { type: Schema.Types.Decimal128, default: null },
+  category:        { type: String, default: "Other" },
+  expenseType:     { type: String, enum: ["need", "want", null], default: null },
+  label:           { type: String, required: true, trim: true },
+  notes:           { type: String, default: "" },
+  source: {
+    type: String,
+    enum: ["MANUAL", "SMS_PASTE", "IMPORT", "OBLIGATION_PAY", "SPLIT_SETTLE", "PORTFOLIO", "SYSTEM_RECONCILE"],
+    default: "MANUAL",
+  },
+  idempotencyKey:      { type: String, trim: true },
+  externalReference:   { type: String, trim: true },
+  expenseId:           { type: Schema.Types.ObjectId, ref: "Expense", default: null },
+  incomeId:            { type: Schema.Types.ObjectId, ref: "Income", default: null },
+  obligationId:        { type: Schema.Types.ObjectId, ref: "RecurringObligation", default: null },
+  splitExpenseId:      { type: Schema.Types.ObjectId, ref: "SplitExpense", default: null },
+  liabilityId:         { type: Schema.Types.ObjectId, ref: "Liability", default: null },
+  holdingType: {
+    type: String,
+    enum: ["STOCK", "MUTUAL_FUND", "FIXED_DEPOSIT", "OTHER_ASSET", null],
+    default: null,
+  },
+  holdingId:           { type: Schema.Types.ObjectId, default: null },
+  balanceAdjustmentId: { type: Schema.Types.ObjectId, ref: "BalanceAdjustment", default: null },
+  appliedEffects:      [ledgerEffectSchema],
+  reversalEffects:     [ledgerEffectSchema],
+  isDeleted:           { type: Boolean, default: false, index: true },
+  deletedAt:           { type: Date, default: null },
+  reversedAt:          { type: Date, default: null },
+  version:             { type: Number, default: 1 },
+}, { timestamps: true });
+
+ledgerTransactionSchema.index({ userId: 1, date: -1, createdAt: -1 });
+ledgerTransactionSchema.index({ userId: 1, accountId: 1, date: -1 });
+ledgerTransactionSchema.index({ userId: 1, toAccountId: 1, date: -1 });
+ledgerTransactionSchema.index({ userId: 1, isDeleted: 1, date: -1 });
+ledgerTransactionSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string", $gt: "" } } }
+);
+ledgerTransactionSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
+
+// ── Balance Adjustment Record ─────────────────────────────────────────────────
+const balanceAdjustmentSchema = new Schema({
+  userId:              { type: String, required: true, index: true },
+  accountId:           { type: Schema.Types.ObjectId, ref: "Account", required: true, index: true },
+  ledgerTransactionId: { type: Schema.Types.ObjectId, ref: "LedgerTransaction", default: null },
+  previousBalance:     { type: Schema.Types.Decimal128, required: true },
+  newBalance:          { type: Schema.Types.Decimal128, required: true },
+  adjustmentAmount:    { type: Schema.Types.Decimal128, required: true },
+  adjustmentType: {
+    type: String,
+    enum: ["MANUAL_CORRECTION", "RECONCILIATION_BASELINE", "OPENING_BALANCE"],
+    default: "MANUAL_CORRECTION",
+  },
+  reason:              { type: String, trim: true, default: "Manual balance correction" },
+  date:                { type: Date, default: Date.now },
+}, { timestamps: true });
+
+balanceAdjustmentSchema.index({ userId: 1, accountId: 1, date: -1 });
+balanceAdjustmentSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
+
+// ── Audit Trail ───────────────────────────────────────────────────────────────
+const auditTrailSchema = new Schema({
+  userId:      { type: String, required: true, index: true },
+  entityType:  { type: String, required: true },
+  entityId:    { type: Schema.Types.ObjectId, required: true },
+  action: {
+    type: String,
+    enum: ["CREATE", "EDIT", "SOFT_DELETE", "BALANCE_ADJUST", "BASELINE_INIT", "REVERSAL"],
+    required: true,
+  },
+  beforeState: { type: Schema.Types.Mixed, default: null },
+  afterState:  { type: Schema.Types.Mixed, default: null },
+  effects:     { type: Schema.Types.Mixed, default: null },
+  actorUserId: { type: String, required: true },
+  timestamp:   { type: Date, default: Date.now },
+}, { timestamps: true });
+
+auditTrailSchema.index({ userId: 1, timestamp: -1 });
+auditTrailSchema.index({ userId: 1, entityId: 1 });
 
 // ── User ───────────────────────────────────────────────────────────────────────
 const userSchema = new Schema({
@@ -253,17 +559,38 @@ const userSchema = new Schema({
 
 // ── Income ────────────────────────────────────────────────────────────────────
 const incomeSchema = new Schema({
-  userId:    { type: String, required: true, index: true },
-  date:      { type: Date,   required: true },
-  source:    { type: String, required: true, trim: true },
-  amount:    { type: Number, required: true, min: 0 },
-  accountId: { type: Schema.Types.ObjectId, ref: "Account" },
-  notes:     { type: String, default: "" },
+  userId:              { type: String, required: true, index: true },
+  date:                { type: Date,   required: true },
+  source:              { type: String, required: true, trim: true },
+  amount:              { type: Number, required: true, min: 0 },
+  incomeType: {
+    type: String,
+    enum: ["SALARY", "FREELANCE", "BUSINESS", "DIVIDEND", "INTEREST", "GIFT", "REFUND", "OTHER"],
+    default: "OTHER",
+  },
+  accountId:           { type: Schema.Types.ObjectId, ref: "Account" },
+  ledgerTransactionId: { type: Schema.Types.ObjectId, ref: "LedgerTransaction" },
+  notes:               { type: String, default: "" },
+  syncWithAccount:     { type: Boolean, default: false },
+  balanceSynced:       { type: Boolean, default: false },
+  syncedAmount: {
+    type: Schema.Types.Decimal128,
+    default: () => mongoose.Types.Decimal128.fromString("0.00"),
+  },
+  idempotencyKey:      { type: String, trim: true },
+  isDeleted:           { type: Boolean, default: false, index: true },
+  deletedAt:           { type: Date, default: null },
 }, { timestamps: true });
 
 incomeSchema.index({ userId: 1, date: -1 });
+incomeSchema.index({ userId: 1, isDeleted: 1, date: -1 });
+incomeSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string", $gt: "" } } }
+);
+incomeSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 
-// ── Liquid Cash ───────────────────────────────────────────────────────────────
+// ── Liquid Cash (Legacy Fallback Only) ────────────────────────────────────────
 const liquidSchema = new Schema({
   userId:    { type: String, required: true, unique: true },
   balance:   { type: Number, required: true, default: 0 },
@@ -297,7 +624,6 @@ const purchaseSimulationSchema = new Schema({
   plannedDate:        { type: Date },
   paymentMethod:      { type: String, enum: ["FULL_PAYMENT", "EMI", "UPFRONT", "CREDIT_CARD"], default: "FULL_PAYMENT" },
   
-  // Financial Baselines (Inputs)
   monthlyIncome:           { type: Number, default: 0 },
   essentialExpenses:       { type: Number, default: 0 },
   existingEMIs:            { type: Number, default: 0 },
@@ -306,14 +632,12 @@ const purchaseSimulationSchema = new Schema({
   otherUnpaidCommitments:  { type: Number, default: 0 },
   emergencyFundMonths:     { type: Number, default: 6 },
   
-  // EMI Input Parameters
   downPayment:             { type: Number, default: 0 },
   annualInterestRate:      { type: Number, default: 0 },
   tenureMonths:            { type: Number, default: 12 },
   processingFees:          { type: Number, default: 0 },
   otherUpfrontCharges:     { type: Number, default: 0 },
   
-  // Calculated Core Financial Results
   status: {
     type: String,
     enum: ["COMFORTABLY_AFFORDABLE", "AFFORDABLE", "RISKY", "NOT_AFFORDABLE", "INSUFFICIENT_DATA"],
@@ -405,6 +729,9 @@ const monthlyFinancialReportSchema = new Schema({
     totalSavings:               { type: Number, default: 0 },
     savingsRate:                { type: Number, default: 0 },
     totalInvestments:           { type: Number, default: 0 },
+    otherAssets:                { type: Number, default: 0 },
+    totalAssets:                { type: Number, default: 0 },
+    outstandingLiabilities:     { type: Number, default: 0 },
     fixedCommitments:           { type: Number, default: 0 },
     pendingBills:               { type: Number, default: 0 },
     outstandingReceivables:     { type: Number, default: 0 },
@@ -448,6 +775,7 @@ const monthlyFinancialReportSchema = new Schema({
       stocks:        { type: Number, default: 0 },
       mutualFunds:   { type: Number, default: 0 },
       fixedDeposits: { type: Number, default: 0 },
+      otherAssets:   { type: Number, default: 0 },
     },
     emergencyFundMonths:     { type: Number, default: 0 },
     marketDataTimestamp:     { type: Date, default: Date.now },
@@ -492,7 +820,7 @@ const monthlyFinancialReportSchema = new Schema({
     missingItems: [{ type: String }],
     notes:        { type: String, default: "" },
   },
-  calculationVersion: { type: String, default: "1.0.0" },
+  calculationVersion: { type: String, default: "2.0.0" },
   generatedAt:        { type: Date, default: Date.now },
   isOutdated:         { type: Boolean, default: false },
 }, { timestamps: true });
@@ -548,6 +876,8 @@ module.exports = {
   Stock:                  getOrCreateModel("Stock", stockSchema),
   MutualFund:             getOrCreateModel("MutualFund", mutualFundSchema),
   FixedDeposit:           getOrCreateModel("FixedDeposit", fixedDepositSchema),
+  OtherAsset:             getOrCreateModel("OtherAsset", otherAssetSchema),
+  Liability:              getOrCreateModel("Liability", liabilitySchema),
   Liquid:                 getOrCreateModel("Liquid", liquidSchema),
   Account:                getOrCreateModel("Account", accountSchema),
   RecurringObligation:    getOrCreateModel("RecurringObligation", recurringObligationSchema),
@@ -558,6 +888,13 @@ module.exports = {
   PurchaseSimulation:     getOrCreateModel("PurchaseSimulation", purchaseSimulationSchema),
   MonthlyFinancialReport: getOrCreateModel("MonthlyFinancialReport", monthlyFinancialReportSchema),
   FinancialFoundation:    getOrCreateModel("FinancialFoundation", financialFoundationSchema),
+  LedgerTransaction:      getOrCreateModel("LedgerTransaction", ledgerTransactionSchema),
+  BalanceAdjustment:      getOrCreateModel("BalanceAdjustment", balanceAdjustmentSchema),
+  AuditTrail:             getOrCreateModel("AuditTrail", auditTrailSchema),
+  toPaise,
+  fromPaise,
+  addMoney,
+  subMoney,
   toDecimal128,
   decimalToNumber,
 };

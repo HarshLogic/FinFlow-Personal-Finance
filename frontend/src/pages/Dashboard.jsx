@@ -400,10 +400,18 @@ export default function Dashboard({ C, currency, setPage }) {
                 letterSpacing: "-0.03em",
                 fontVariantNumeric: "tabular-nums",
                 lineHeight: 1.1,
-                marginBottom: 20,
+                marginBottom: 8,
               }}
             >
-              {fmt(s.totalWealth, currency)}
+              {fmt(s.netWorth ?? s.totalWealth, currency)}
+            </div>
+
+            <div style={{ fontSize: 12, color: C.muted, marginBottom: 16, display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <span>Assets: <strong style={{ color: C.text }}>{fmt(s.totalAssets ?? s.totalWealth, currency)}</strong></span>
+              <span>− Liabilities: <strong style={{ color: (s.outstandingLiabilities || 0) > 0 ? C.red : C.muted }}>{fmt(s.outstandingLiabilities || 0, currency)}</strong></span>
+              {(s.receivables || 0) > 0 && (
+                <span>(incl. Receivables: <strong style={{ color: C.blue }}>{fmt(s.receivables, currency)}</strong>)</span>
+              )}
             </div>
           </div>
 
