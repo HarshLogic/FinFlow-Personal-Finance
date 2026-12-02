@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import AuthModal from "../components/AuthModal";
+import { useAuth } from "../context/AuthContext";
 import { 
   ArrowRight, 
   TrendingUp, 
@@ -11,7 +12,10 @@ import {
   X,
   Lock,
   Globe,
-  BarChart3
+  BarChart3,
+  Play,
+  RotateCcw,
+  AlertCircle
 } from 'lucide-react';
 
 const fadeUp = {
@@ -33,7 +37,16 @@ const staggerContainer = {
   }
 };
 
-const Navbar = ({ onOpenAuth }) => {
+let dashboardChunkPrefetched = false;
+function prefetchDashboardChunk() {
+  if (dashboardChunkPrefetched || process.env.NODE_ENV === "test") return;
+  dashboardChunkPrefetched = true;
+  import(/* webpackChunkName: "page-dashboard" */ "./Dashboard").catch(() => {
+    dashboardChunkPrefetched = false;
+  });
+}
+
+const Navbar = ({ onOpenAuth, onQuickDemo, onPrefetchDemo, demoLoading }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -66,9 +79,19 @@ const Navbar = ({ onOpenAuth }) => {
         </div>
 
         <div className="hidden md:flex items-center gap-4">
-          <button onClick={onOpenAuth} className="text-sm font-medium text-white hover:text-emerald-400 transition-colors cursor-pointer">Log in</button>
+          <button
+            type="button"
+            onClick={onQuickDemo}
+            onMouseEnter={onPrefetchDemo}
+            onFocus={onPrefetchDemo}
+            disabled={demoLoading}
+            className="text-sm font-medium text-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {demoLoading ? "Starting Demo..." : "Quick Demo"}
+          </button>
+          <button onClick={() => onOpenAuth("login")} className="text-sm font-medium text-white hover:text-emerald-400 transition-colors cursor-pointer">Log in</button>
           
-          <button onClick={onOpenAuth} className="group relative px-5 py-2.5 bg-white text-black font-semibold rounded-full text-sm overflow-hidden transition-transform active:scale-95 cursor-pointer">
+          <button onClick={() => onOpenAuth("register")} className="group relative px-5 py-2.5 bg-white text-black font-semibold rounded-full text-sm overflow-hidden transition-transform active:scale-95 cursor-pointer">
               <span className="relative z-10 flex items-center gap-2">
                 Get Started <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
               </span>
@@ -96,8 +119,16 @@ const Navbar = ({ onOpenAuth }) => {
                 </a>
               ))}
               <div className="h-px bg-white/10 w-full my-2"></div>
-              <button onClick={onOpenAuth} className="w-full py-3 text-white font-medium bg-white/5 rounded-lg border border-white/10 cursor-pointer">Log in</button>
-              <button onClick={onOpenAuth} className="w-full py-3 bg-emerald-500 text-black font-semibold rounded-lg cursor-pointer">Get Started</button>
+              <button
+                type="button"
+                onClick={onQuickDemo}
+                disabled={demoLoading}
+                className="w-full py-3 text-emerald-400 font-semibold bg-emerald-500/10 rounded-lg border border-emerald-500/30 cursor-pointer disabled:opacity-60"
+              >
+                {demoLoading ? "Launching Demo..." : "Quick Demo"}
+              </button>
+              <button onClick={() => onOpenAuth("login")} className="w-full py-3 text-white font-medium bg-white/5 rounded-lg border border-white/10 cursor-pointer">Log in</button>
+              <button onClick={() => onOpenAuth("register")} className="w-full py-3 bg-emerald-500 text-black font-semibold rounded-lg cursor-pointer">Get Started</button>
             </div>
           </motion.div>
         )}
@@ -106,7 +137,7 @@ const Navbar = ({ onOpenAuth }) => {
   );
 };
 
-const Hero = ({ onOpenAuth }) => {
+const Hero = ({ onOpenAuth, onQuickDemo, onPrefetchDemo, demoLoading, demoError }) => {
   return (
     <section className="relative min-h-screen bg-[#1E1E1C] flex items-center pt-32 pb-20 overflow-hidden">
       <div className="absolute inset-0 z-0 pointer-events-none">
@@ -142,13 +173,42 @@ const Hero = ({ onOpenAuth }) => {
           </motion.p>
           
           <motion.div variants={fadeUp} className="flex flex-col sm:flex-row gap-4">
-            <button onClick={onOpenAuth} className="group relative px-8 py-4 bg-[#2F6BFF] text-white font-semibold rounded-xl text-base overflow-hidden transition-transform active:scale-95 shadow-[0_0_30px_rgba(47,107,255,0.25)] hover:bg-[#1E55E0] flex items-center justify-center gap-2 cursor-pointer">
+            <button onClick={() => onOpenAuth("register")} className="group relative px-8 py-4 bg-[#2F6BFF] text-white font-semibold rounded-xl text-base overflow-hidden transition-transform active:scale-95 shadow-[0_0_30px_rgba(47,107,255,0.25)] hover:bg-[#1E55E0] flex items-center justify-center gap-2 cursor-pointer">
                 Start Building Wealth <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
               </button>
-            <a href="https://fin-flow-personal-finance.vercel.app" target="_blank" rel="noopener noreferrer" className="px-8 py-4 bg-white/5 border border-[#3D3D37] text-[#D8CBB3] font-semibold rounded-xl hover:bg-white/10 backdrop-blur-md transition-all flex items-center justify-center cursor-pointer">
-              View Live Demo
-            </a>
+            <button
+              type="button"
+              onClick={onQuickDemo}
+              onMouseEnter={onPrefetchDemo}
+              onFocus={onPrefetchDemo}
+              disabled={demoLoading}
+              className="px-8 py-4 bg-white/5 border border-[#3D3D37] text-[#D8CBB3] font-semibold rounded-xl hover:bg-white/10 backdrop-blur-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <Play className="w-4 h-4 text-emerald-400" />
+              {demoLoading ? "Launching Quick Demo..." : "Quick Demo"}
+            </button>
           </motion.div>
+
+          {demoError && (
+            <div
+              role="alert"
+              className="mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-200 text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{demoError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onQuickDemo}
+                disabled={demoLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-white text-xs font-semibold cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Retry Demo
+              </button>
+            </div>
+          )}
         </motion.div>
 
         <motion.div 
@@ -275,16 +335,65 @@ const Footer = () => {
 
 export default function LandingPage() {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
-  
+  const [authMode, setAuthMode] = useState("login");
+  const {
+    startDemo,
+    demoLoading,
+    demoError,
+    demoExpired,
+    dismissExpiredDemo,
+    pendingAuthModal,
+    clearPendingAuthModal,
+  } = useAuth();
+
+  useEffect(() => {
+    if (pendingAuthModal) {
+      setAuthMode(pendingAuthModal);
+      setIsAuthOpen(true);
+      clearPendingAuthModal();
+    }
+  }, [pendingAuthModal, clearPendingAuthModal]);
+
+  const handleOpenAuth = (mode = "login") => {
+    setAuthMode(mode);
+    setIsAuthOpen(true);
+  };
+
   return (
     <div className="min-h-screen bg-[#1E1E1C] text-[#D8CBB3] selection:bg-[#2F6BFF]/30 selection:text-white">
-      <Navbar onOpenAuth={() => setIsAuthOpen(true)} />
+      <Navbar onOpenAuth={handleOpenAuth} onQuickDemo={startDemo} onPrefetchDemo={prefetchDashboardChunk} demoLoading={demoLoading} />
       <main>
-        <Hero onOpenAuth={() => setIsAuthOpen(true)} />
+        {demoExpired && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-xl bg-[#282826] border border-amber-500/40 rounded-2xl p-4 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
+            <span className="text-sm text-[#D8CBB3]">
+              Your interactive demo session has expired. Launch a fresh isolated session or create a free account.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={startDemo}
+                onMouseEnter={prefetchDashboardChunk}
+                onFocus={prefetchDashboardChunk}
+                disabled={demoLoading}
+                className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Start Fresh Demo
+              </button>
+              <button
+                type="button"
+                onClick={dismissExpiredDemo}
+                className="px-3 py-2 rounded-lg border border-[#3D3D37] text-xs text-gray-300 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+        <Hero onOpenAuth={handleOpenAuth} onQuickDemo={startDemo} onPrefetchDemo={prefetchDashboardChunk} demoLoading={demoLoading} demoError={demoError} />
         <Features />
       </main>
       <Footer />
-      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} initialMode={authMode} />
     </div>
   );
 }

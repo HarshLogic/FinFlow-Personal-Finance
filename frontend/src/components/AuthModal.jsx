@@ -1,16 +1,23 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { registerUser, loginUser, googleLogin } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { GoogleLogin } from "@react-oauth/google";
 
-export default function AuthModal({ isOpen, onClose }) {
-  const [isLogin, setIsLogin] = useState(true);
+export default function AuthModal({ isOpen, onClose, initialMode = "login" }) {
+  const [isLogin, setIsLogin] = useState(initialMode !== "register");
   const [email, setEmail] = useState("");
   const [userId, setUserId] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
+
+  useEffect(() => {
+    if (isOpen) {
+      setIsLogin(initialMode !== "register");
+      setError("");
+    }
+  }, [isOpen, initialMode]);
 
   if (!isOpen) return null;
 

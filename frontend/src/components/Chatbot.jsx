@@ -60,6 +60,14 @@ const QA_KNOWLEDGE = [
   {
     keywords: ["user profile", "change password", "my account"],
     answer: "You can view your account details and manage your password securely by clicking the 'User Profile' button at the bottom of the sidebar."
+  },
+  {
+    keywords: ["demo", "quick demo", "fictional", "reset demo"],
+    answer: "You can test every FinFlow feature in Interactive Demo Mode using fictional seed data, and reset the demo anytime using the 'Reset Demo' button in the top Demo Banner."
+  },
+  {
+    keywords: ["safe to spend", "daily budget", "obligations"],
+    answer: "Safe-to-Spend deducts your remaining unpaid monthly bills, monthly savings goal, and protected emergency buffer from your active liquid bank accounts."
   }
 ];
 

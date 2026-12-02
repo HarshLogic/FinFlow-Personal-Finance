@@ -6,7 +6,7 @@ const {
   convertSimulationToGoal,
   recalculateSimulation,
 } = require("../services/affordabilityEngine");
-const { PurchaseSimulation, SavingsGoal, toDecimal128 } = require("../models");
+const { PurchaseSimulation, SavingsGoal, toDecimal128, decimalToNumber, addMoney } = require("../models");
 
 // GET /api/affordability/profile - Fetch user's live financial baseline data
 router.get("/profile", async (req, res) => {
@@ -85,6 +85,78 @@ router.post("/goals", async (req, res) => {
     res.status(201).json({ success: true, goal });
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// PATCH /api/affordability/goals/:id - Update savings goal metadata/progress
+router.patch("/goals/:id", async (req, res) => {
+  try {
+    const userId = req.auth.userId;
+    const goal = await SavingsGoal.findOne({ _id: req.params.id, userId });
+    if (!goal) {
+      return res.status(404).json({ error: "Savings goal not found." });
+    }
+    const { name, targetAmount, currentAmount, monthlyContribution, targetDate, category, status, notes } = req.body;
+    if (name !== undefined && String(name).trim()) goal.name = String(name).trim();
+    if (targetAmount !== undefined && Number(targetAmount) > 0) goal.targetAmount = toDecimal128(targetAmount);
+    if (currentAmount !== undefined && Number(currentAmount) >= 0) goal.currentAmount = toDecimal128(currentAmount);
+    if (monthlyContribution !== undefined && Number(monthlyContribution) >= 0) {
+      goal.monthlyContribution = toDecimal128(monthlyContribution);
+    }
+    if (targetDate !== undefined) goal.targetDate = targetDate ? new Date(targetDate) : undefined;
+    if (category !== undefined) goal.category = String(category).trim() || goal.category;
+    if (status !== undefined && ["ACTIVE", "COMPLETED", "PAUSED"].includes(status)) goal.status = status;
+    if (notes !== undefined) goal.notes = String(notes);
+
+    if (decimalToNumber(goal.currentAmount) >= decimalToNumber(goal.targetAmount)) {
+      goal.status = "COMPLETED";
+    }
+    await goal.save();
+    res.json({ success: true, goal });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// POST /api/affordability/goals/:id/contribute - Earmark funds toward goal without double counting Net Worth
+router.post("/goals/:id/contribute", async (req, res) => {
+  try {
+    const userId = req.auth.userId;
+    const contribAmount = Number(req.body.amount);
+    if (!Number.isFinite(contribAmount) || contribAmount <= 0) {
+      return res.status(400).json({ error: "Contribution amount must be a positive number." });
+    }
+    const goal = await SavingsGoal.findOne({ _id: req.params.id, userId });
+    if (!goal) {
+      return res.status(404).json({ error: "Savings goal not found." });
+    }
+
+    const prevCurrent = decimalToNumber(goal.currentAmount);
+    const targetVal = decimalToNumber(goal.targetAmount);
+    const nextCurrent = addMoney(prevCurrent, contribAmount);
+
+    goal.currentAmount = toDecimal128(nextCurrent);
+    if (nextCurrent >= targetVal) {
+      goal.status = "COMPLETED";
+    }
+    await goal.save();
+    res.json({ success: true, goal });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// DELETE /api/affordability/goals/:id - Delete savings goal
+router.delete("/goals/:id", async (req, res) => {
+  try {
+    const userId = req.auth.userId;
+    const deleted = await SavingsGoal.findOneAndDelete({ _id: req.params.id, userId });
+    if (!deleted) {
+      return res.status(404).json({ error: "Savings goal not found." });
+    }
+    res.json({ success: true, message: "Savings goal removed." });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

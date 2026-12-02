@@ -1,22 +1,10 @@
 // frontend/src/App.jsx
-import { useState, useEffect } from "react";
-import Dashboard from "./pages/Dashboard";
-import ExpenseTracker from "./pages/ExpenseTracker";
-import Portfolio from "./pages/Portfolio";
-import WealthProjection from "./pages/WealthProjection";
-import InvestmentPlanner from "./pages/InvestmentPlanner";
-import UserProfile from "./pages/UserProfile";
+import { useState, useEffect, lazy, Suspense } from "react";
 import LandingPage from "./pages/LandingPage";
-import MonthlyCAReport from "./pages/MonthlyCAReport";
-import PurchaseSimulator from "./pages/PurchaseSimulator";
-import FinancialMilestones from "./pages/FinancialMilestones";
-import FinancialRulebook from "./pages/FinancialRulebook";
-import Chatbot from "./components/Chatbot";
-import OnboardingModal from "./components/OnboardingModal";
+import DemoBanner from "./components/DemoBanner";
 import { themes, common } from "./shared";
 import { getFinancialFoundation } from "./api";
 import { useAuth } from "./context/AuthContext";
-
 import {
   LayoutDashboard,
   Receipt,
@@ -37,6 +25,32 @@ import {
   Moon,
   LogOut,
 } from "lucide-react";
+
+const Dashboard           = lazy(() => import(/* webpackChunkName: "page-dashboard" */ "./pages/Dashboard"));
+const ExpenseTracker      = lazy(() => import(/* webpackChunkName: "page-expenses" */ "./pages/ExpenseTracker"));
+const Portfolio           = lazy(() => import(/* webpackChunkName: "page-portfolio" */ "./pages/Portfolio"));
+const WealthProjection    = lazy(() => import(/* webpackChunkName: "page-projection" */ "./pages/WealthProjection"));
+const InvestmentPlanner   = lazy(() => import(/* webpackChunkName: "page-planner" */ "./pages/InvestmentPlanner"));
+const UserProfile         = lazy(() => import(/* webpackChunkName: "page-profile" */ "./pages/UserProfile"));
+const MonthlyCAReport     = lazy(() => import(/* webpackChunkName: "page-ca-report" */ "./pages/MonthlyCAReport"));
+const PurchaseSimulator   = lazy(() => import(/* webpackChunkName: "page-affordability" */ "./pages/PurchaseSimulator"));
+const FinancialMilestones = lazy(() => import(/* webpackChunkName: "page-milestones" */ "./pages/FinancialMilestones"));
+const FinancialRulebook   = lazy(() => import(/* webpackChunkName: "page-rulebook" */ "./pages/FinancialRulebook"));
+const Chatbot             = lazy(() => import(/* webpackChunkName: "comp-chatbot" */ "./components/Chatbot"));
+const OnboardingModal     = lazy(() => import(/* webpackChunkName: "comp-onboarding" */ "./components/OnboardingModal"));
+const DemoTour            = lazy(() => import(/* webpackChunkName: "comp-demo-tour" */ "./components/DemoTour"));
+
+function PageSkeleton({ C }) {
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      <div style={{ height: 120, borderRadius: 16, background: C.card, border: `1px solid ${C.border}`, opacity: 0.7 }} />
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+        <div style={{ height: 160, borderRadius: 16, background: C.card, border: `1px solid ${C.border}`, opacity: 0.6 }} />
+        <div style={{ height: 160, borderRadius: 16, background: C.card, border: `1px solid ${C.border}`, opacity: 0.6 }} />
+      </div>
+    </div>
+  );
+}
 
 export const NAV_GROUPS = [
   {
@@ -97,6 +111,7 @@ export default function App() {
   const [theme, setTheme] = useState(localStorage.getItem("theme") || "dark");
   const [currency, setCurrency] = useState(localStorage.getItem("currency") || "INR");
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showDemoTour, setShowDemoTour] = useState(false);
 
   useEffect(() => {
     localStorage.setItem("theme", theme);
@@ -124,9 +139,28 @@ export default function App() {
     rulebook: FinancialRulebook,
   }[page] || Dashboard;
 
-  const { user, loading, logout } = useAuth();
+  const {
+    user,
+    loading,
+    logout,
+    demoLoading,
+    demoExpired,
+    demoVersion,
+    startDemo,
+    resetDemo,
+    exitDemo,
+    dismissExpiredDemo,
+  } = useAuth();
 
   useEffect(() => {
+    if (user?.isDemo) {
+      setShowOnboarding(false);
+      if (localStorage.getItem("finflow_demo_tour_done") !== "1") {
+        setShowDemoTour(true);
+      }
+      return;
+    }
+    setShowDemoTour(false);
     if (user) {
       getFinancialFoundation()
         .then((res) => {
@@ -140,6 +174,11 @@ export default function App() {
     }
   }, [user]);
 
+  const handleCloseTour = () => {
+    localStorage.setItem("finflow_demo_tour_done", "1");
+    setShowDemoTour(false);
+  };
+
   if (loading) return <div style={{ color: "white", padding: 20 }}>Loading...</div>;
 
   return (
@@ -152,8 +191,9 @@ export default function App() {
         <div
           style={{
             display: "flex",
-            flexDirection: isMobile ? "column" : "row",
+            flexDirection: "column",
             minHeight: "100vh",
+            height: isMobile ? "auto" : "100vh",
             background: C.bg,
             fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif",
             color: C.text,
@@ -161,22 +201,45 @@ export default function App() {
             transition: "background 0.25s ease, color 0.25s ease",
           }}
         >
-          {/* ── DESKTOP GROUPED SIDEBAR ── */}
-          {!isMobile && (
-            <aside
-              style={{
-                width: collapsed ? 72 : 240,
-                height: "100vh",
-                flexShrink: 0,
-                background: C.surface,
-                borderRight: `1px solid ${C.border}`,
-                display: "flex",
-                flexDirection: "column",
-                transition: "width 0.22s cubic-bezier(0.4, 0, 0.2, 1)",
-                overflow: "hidden",
-                zIndex: 20,
+          {user.isDemo && (
+            <DemoBanner
+              C={C}
+              expiresAt={user.expiresAt}
+              isMobile={isMobile}
+              demoLoading={demoLoading}
+              onResetDemo={async () => {
+                await resetDemo();
               }}
-            >
+              onExitDemo={() => exitDemo()}
+              onCreateAccount={() => exitDemo({ openAuthMode: "register" })}
+              onStartTour={() => setShowDemoTour(true)}
+            />
+          )}
+
+          <div
+            style={{
+              display: "flex",
+              flexDirection: isMobile ? "column" : "row",
+              flex: 1,
+              minHeight: 0,
+            }}
+          >
+            {/* ── DESKTOP GROUPED SIDEBAR ── */}
+            {!isMobile && (
+              <aside
+                style={{
+                  width: collapsed ? 72 : 240,
+                  height: "100%",
+                  flexShrink: 0,
+                  background: C.surface,
+                  borderRight: `1px solid ${C.border}`,
+                  display: "flex",
+                  flexDirection: "column",
+                  transition: "width 0.22s cubic-bezier(0.4, 0, 0.2, 1)",
+                  overflow: "hidden",
+                  zIndex: 20,
+                }}
+              >
               {/* Brand Header */}
               <div
                 style={{
@@ -336,8 +399,8 @@ export default function App() {
                   {!collapsed && <span>Profile & Settings</span>}
                 </button>
                 <button
-                  onClick={logout}
-                  title={collapsed ? "Logout" : undefined}
+                  onClick={() => (user?.isDemo ? exitDemo() : logout())}
+                  title={collapsed ? (user?.isDemo ? "Exit Demo" : "Logout") : undefined}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -355,7 +418,7 @@ export default function App() {
                   }}
                 >
                   <LogOut size={16} />
-                  {!collapsed && <span>Logout</span>}
+                  {!collapsed && <span>{user?.isDemo ? "Exit Demo" : "Logout"}</span>}
                 </button>
               </div>
             </aside>
@@ -470,8 +533,18 @@ export default function App() {
                 padding: isMobile ? "16px 14px 96px" : "24px 28px 40px",
               }}
             >
-              <PageComponent C={C} currency={currency} setPage={setPage} />
+              <Suspense fallback={<PageSkeleton C={C} />}>
+                <PageComponent
+                  key={`${page}-${demoVersion}`}
+                  C={C}
+                  currency={currency}
+                  setPage={setPage}
+                  onNavigate={setPage}
+                  isDemo={Boolean(user?.isDemo)}
+                />
+              </Suspense>
             </main>
+          </div>
           </div>
 
           {/* ── MOBILE NATIVE BOTTOM NAVIGATION BAR ── */}
@@ -927,7 +1000,7 @@ export default function App() {
                   </button>
 
                   <button
-                    onClick={logout}
+                    onClick={() => (user?.isDemo ? exitDemo() : logout())}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -944,7 +1017,7 @@ export default function App() {
                     }}
                   >
                     <LogOut size={16} />
-                    <span>Logout</span>
+                    <span>{user?.isDemo ? "Exit Demo" : "Logout"}</span>
                   </button>
                 </div>
               </div>
@@ -977,13 +1050,95 @@ export default function App() {
             </div>
           )}
 
-          <Chatbot isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} C={C} />
-          <OnboardingModal
-            isOpen={showOnboarding}
-            onClose={() => setShowOnboarding(false)}
-            onCompleted={() => setShowOnboarding(false)}
-            C={C}
-          />
+          <Suspense fallback={null}>
+            {isChatOpen && <Chatbot isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} C={C} />}
+            {Boolean(user?.isDemo && showDemoTour) && (
+              <DemoTour
+                C={C}
+                isOpen={true}
+                onClose={handleCloseTour}
+                onNavigate={setPage}
+              />
+            )}
+            {showOnboarding && (
+              <OnboardingModal
+                isOpen={true}
+                onClose={() => setShowOnboarding(false)}
+                onCompleted={() => setShowOnboarding(false)}
+                C={C}
+              />
+            )}
+          </Suspense>
+          {demoExpired && (
+            <div
+              role="dialog"
+              aria-label="Demo Session Expired"
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(0,0,0,0.75)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                zIndex: 10000,
+                padding: 16,
+              }}
+            >
+              <div
+                style={{
+                  background: C.surface,
+                  border: `1px solid ${C.border}`,
+                  borderRadius: 16,
+                  maxWidth: 420,
+                  width: "100%",
+                  padding: 24,
+                  color: C.text,
+                }}
+              >
+                <h3 style={{ margin: "0 0 8px 0", fontSize: 18, fontWeight: 700 }}>Demo Session Expired</h3>
+                <p style={{ margin: "0 0 18px 0", fontSize: 13, color: C.muted, lineHeight: 1.5 }}>
+                  Your 60-minute interactive demo session has ended and temporary demo data has been purged.
+                </p>
+                <div style={{ display: "flex", gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => startDemo()}
+                    disabled={demoLoading}
+                    style={{
+                      flex: 1,
+                      padding: "10px 14px",
+                      borderRadius: 8,
+                      border: "none",
+                      background: C.accent,
+                      color: "#FFFFFF",
+                      fontWeight: 700,
+                      fontSize: 13,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {demoLoading ? "Starting..." : "Start Fresh Demo"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissExpiredDemo()}
+                    style={{
+                      flex: 1,
+                      padding: "10px 14px",
+                      borderRadius: 8,
+                      border: `1px solid ${C.border}`,
+                      background: "transparent",
+                      color: C.muted,
+                      fontWeight: 600,
+                      fontSize: 13,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Return Home
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </>

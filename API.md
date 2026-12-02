@@ -82,6 +82,12 @@
 | `GET` | `/api/fds` | Bearer | List fixed deposits with compound interest maturity estimates. | 200, 500 |
 | `POST` | `/api/fds` | Bearer | Record fixed deposit (bank, principal, interest rate %, tenure months). | 201, 400 |
 
+| Method | Endpoint | Auth | Description | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/summary` | Bearer | Net worth breakdown, asset allocations, liabilities, and monthly expense totals. | 200, 500 |
+| `GET` | `/api/summary/bootstrap` | Bearer | Single-pass deduplicated Dashboard payload (summary, analytics, safe-to-spend, accounts, splits, latest CA report, latest simulation, and foundation). | 200, 500 |
+| `GET` | `/api/summary/projection` | Bearer | Compound wealth projection curve (`monthly`, `rate`, `years`). | 200, 500 |
+
 ### 2.8 Monthly Personal CA Report (`/api/reports/monthly`)
 | Method | Endpoint | Auth | Description | Status Codes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -100,6 +106,11 @@
 | `GET` | `/api/affordability/history` | Bearer | List saved simulations sorted by date descending. | 200, 500 |
 | `DELETE` | `/api/affordability/:id` | Bearer | Delete saved purchase simulation record. | 200, 404, 500 |
 | `POST` | `/api/affordability/:id/create-goal` | Bearer | Convert unaffordable simulation into an active savings goal. | 201, 400, 404 |
+| `GET` | `/api/affordability/goals` | Bearer | List savings goals sorted by creation date. | 200, 500 |
+| `POST` | `/api/affordability/goals` | Bearer | Create a manual savings goal with target and monthly contribution. | 201, 400 |
+| `PATCH` | `/api/affordability/goals/:id` | Bearer | Edit savings goal target, progress, contribution, or status. | 200, 400, 404 |
+| `POST` | `/api/affordability/goals/:id/contribute` | Bearer | Earmark contribution toward goal without double counting Net Worth assets. | 200, 400, 404 |
+| `DELETE` | `/api/affordability/goals/:id` | Bearer | Remove a savings goal record. | 200, 404, 500 |
 
 ### 2.10 Financial Foundation & Rulebook (`/api`)
 | Method | Endpoint | Auth | Description | Status Codes |
@@ -138,6 +149,15 @@
 | `PUT` | `/api/assets/:id` | Bearer | Update asset valuation or metadata (`currentValue`). | 200, 400, 404 |
 | `POST` | `/api/assets/:id/sell` | Bearer | Partially/fully sell asset via `INVESTMENT_SALE`, crediting linked bank account. | 200, 400, 404 |
 | `DELETE` | `/api/assets/:id` | Bearer | Soft-delete/archive asset (`isDeleted: true`). | 200, 404 |
+
+### 2.14 Interactive Quick Demo (`/api/demo`)
+| Method | Endpoint | Auth | Description | Status Codes |
+| :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/demo/status` | Public | Report demo availability, TTL, pool config, seed version, and optional `?includePool=true` counts (no secrets). | 200 |
+| `POST` | `/api/demo/session` | Public (Rate-Limited) | Atomically claims a pre-warmed `READY` demo session (or runs bounded bulk fallback), issuing Demo JWT + initial `bootstrap` snapshot. | 201, 429, 503 |
+| `GET` | `/api/demo/session` | Bearer (`demoOnly`) | Retrieve active demo session state and remaining seconds. | 200, 401, 403 |
+| `POST` | `/api/demo/reset` | Bearer (`demoOnly`) | Purge caller's demo data and re-seed deterministic baseline cleanly. | 200, 401, 403 |
+| `DELETE` | `/api/demo/session` | Bearer (`demoOnly`) | Cleanly end demo session and delete session-owned demo records. | 200, 401, 403 |
 
 ---
 

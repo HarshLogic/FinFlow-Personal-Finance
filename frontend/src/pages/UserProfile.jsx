@@ -104,7 +104,11 @@ export default function UserProfile({ C = themes.dark }) {
             Change Password
           </h3>
           
-          {user?.authMethod === "Google OAuth" ? (
+          {user?.isDemo ? (
+            <div style={{ background: C.surface, padding: 16, borderRadius: 8, fontSize: 14, color: C.muted, lineHeight: 1.5 }}>
+              You are exploring FinFlow in <strong style={{ color: C.text }}>Interactive Demo Mode</strong>. Password updates, Google account linking, email delivery, and production security settings are disabled inside demo sessions.
+            </div>
+          ) : user?.authMethod === "Google OAuth" ? (
             <div style={{ background: C.surface, padding: 16, borderRadius: 8, fontSize: 14, color: C.muted, lineHeight: 1.5 }}>
               Your account is managed via Google Sign-In. You cannot change your password here. Please manage your security settings directly through your Google account.
             </div>

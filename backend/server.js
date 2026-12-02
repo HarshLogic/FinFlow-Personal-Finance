@@ -4,7 +4,9 @@ dotenv.config(); // Load before anything else!
 const express  = require("express");
 const mongoose = require("mongoose");
 const cors     = require("cors");
-const { requireAuth } = require("./middleware/auth"); 
+const { requireAuth, isDemoTokenHint } = require("./middleware/auth");
+const { connectDemoDatabase, isDemoDbConnected } = require("./services/demoDbManager");
+const { triggerBackgroundPoolReplenishment } = require("./services/demoSessionService"); 
 
 const app = express();
  
@@ -43,12 +45,22 @@ app.get("/health", (_req, res) => {
     status: "ok",
     db: dbState,
     dbConnected: mongoose.connection.readyState === 1,
+    demoDbConnected: isDemoDbConnected(),
     ts: new Date()
   });
 });
 
 // ── Database Connection Readiness Middleware ─────────────────────────────────
 app.use("/api", (req, res, next) => {
+  if (req.path.startsWith("/demo")) {
+    return next();
+  }
+  const authHeader = req.headers.authorization;
+  const token = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : null;
+  if (token && isDemoTokenHint(token)) {
+    return next();
+  }
+
   // If not connected and not currently connecting in production/dev
   if (mongoose.connection.readyState === 0 && process.env.NODE_ENV !== "test") {
     return res.status(503).json({
@@ -62,6 +74,7 @@ app.use("/api", (req, res, next) => {
 // ── Routes ────────────────────────────────────────────────────────────────────
 const { mfRouter, fdRouter, liquidRouter } = require("./routes/portfolio");
 
+app.use("/api/demo",        require("./routes/demo"));
 app.use("/api/auth",        require("./routes/auth"));
 app.use("/api/expenses",    requireAuth(), require("./routes/expenses"));
 app.use("/api/income",      requireAuth(), require("./routes/income"));
@@ -120,5 +133,23 @@ mongoose
     console.error("⚠️   MongoDB connection error:", err.message);
     console.error("👉  Please verify that MongoDB is running or update MONGO_URI in backend/.env");
   });
+
+// Connect to Isolated Demo Database cleanly (only when DEMO_ENABLED & DEMO_MONGO_URI configured)
+if (process.env.DEMO_MONGO_URI) {
+  connectDemoDatabase()
+    .then((res) => {
+      if (res.connected) {
+        console.log(`✅  Connected to Isolated Demo DB cleanly (${res.dbName})`);
+        triggerBackgroundPoolReplenishment("server-startup");
+      } else {
+        console.warn("⚠️  Isolated Demo DB disabled/unavailable:", res.reason);
+      }
+    })
+    .catch((err) => {
+      console.warn("⚠️  Isolated Demo DB connection warning:", err.message);
+    });
+} else {
+  console.log("ℹ️  DEMO_MONGO_URI not set — Quick Demo endpoints safely disabled (never falls back to production DB).");
+}
 
 module.exports = app;

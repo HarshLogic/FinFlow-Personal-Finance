@@ -21,7 +21,6 @@ function getCycleDates(startDay = 1, referenceDate = new Date()) {
   let cycleStartMonth = refMonth;
 
   if (refDay < startDay) {
-    // Current date is before start day; cycle started last month
     cycleStartMonth = refMonth - 1;
     if (cycleStartMonth < 0) {
       cycleStartMonth = 11;
@@ -29,12 +28,10 @@ function getCycleDates(startDay = 1, referenceDate = new Date()) {
     }
   }
 
-  // Safe clamp start day for the month
   const maxDaysInStartMonth = new Date(cycleStartYear, cycleStartMonth + 1, 0).getDate();
   const effectiveStartDay = Math.min(startDay, maxDaysInStartMonth);
   const cycleStart = new Date(cycleStartYear, cycleStartMonth, effectiveStartDay, 0, 0, 0, 0);
 
-  // Next cycle starts in next month
   let nextCycleMonth = cycleStartMonth + 1;
   let nextCycleYear = cycleStartYear;
   if (nextCycleMonth > 11) {
@@ -45,14 +42,9 @@ function getCycleDates(startDay = 1, referenceDate = new Date()) {
   const effectiveNextStartDay = Math.min(startDay, maxDaysInNextMonth);
   const nextCycleStart = new Date(nextCycleYear, nextCycleMonth, effectiveNextStartDay, 0, 0, 0, 0);
 
-  // Cycle end is millisecond before next cycle start
   const cycleEnd = new Date(nextCycleStart.getTime() - 1);
-
-  // Total days in cycle
   const totalDays = Math.max(1, Math.round((nextCycleStart - cycleStart) / (1000 * 60 * 60 * 24)));
 
-  // Remaining days: today until next cycle start
-  // E.g., if today is last day of cycle, remainingDays is 1
   const todayMidnight = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 0, 0, 0, 0);
   const msRemaining = nextCycleStart.getTime() - todayMidnight.getTime();
   const remainingDays = Math.max(1, Math.ceil(msRemaining / (1000 * 60 * 60 * 24)));
@@ -67,34 +59,37 @@ function getCycleDates(startDay = 1, referenceDate = new Date()) {
 }
 
 /**
- * Calculates Safe-to-Spend for a user.
+ * Pure deterministic Safe-to-Spend computation from pre-loaded user records.
+ * Eliminates redundant queries when called inside dashboard bootstrap orchestration.
  */
-async function calculateSafeToSpend(userId) {
-  // 1. Get user's budget cycle configuration or defaults
-  let budgetCycle = await BudgetCycle.findOne({ userId });
-  if (!budgetCycle) {
-    budgetCycle = {
-      cycleStartDay: 1,
-      monthlySavingsGoal: 0,
-      minSafetyBuffer: 0,
-      currency: "INR",
-    };
-  }
+function computeSafeToSpendFromRecords({
+  budgetCycle = null,
+  accounts = [],
+  legacyLiquid = null,
+  obligations = [],
+  cycleExpenses = [],
+  referenceDate = new Date(),
+} = {}) {
+  const cycleDoc = budgetCycle || {
+    cycleStartDay: 1,
+    monthlySavingsGoal: 0,
+    minSafetyBuffer: 0,
+    currency: "INR",
+  };
 
-  const cycleStartDay = budgetCycle.cycleStartDay || 1;
-  const savingsGoal = decimalToNumber(budgetCycle.monthlySavingsGoal);
-  const safetyBuffer = decimalToNumber(budgetCycle.minSafetyBuffer);
-  const currency = budgetCycle.currency || "INR";
+  const cycleStartDay = cycleDoc.cycleStartDay || 1;
+  const savingsGoal = decimalToNumber(cycleDoc.monthlySavingsGoal);
+  const safetyBuffer = decimalToNumber(cycleDoc.minSafetyBuffer);
+  const currency = cycleDoc.currency || "INR";
 
-  const { cycleStart, cycleEnd, remainingDays, totalDays } = getCycleDates(cycleStartDay);
+  const { cycleStart, cycleEnd, remainingDays, totalDays } = getCycleDates(cycleStartDay, referenceDate);
 
-  // 2. Liquid balance
-  const userAccounts = await Account.find({ userId, isActive: true });
   let liquidBalance = 0;
   const liquidAccounts = [];
 
-  if (userAccounts && userAccounts.length > 0) {
-    for (const acc of userAccounts) {
+  if (accounts && accounts.length > 0) {
+    for (const acc of accounts) {
+      if (acc.isActive === false) continue;
       if (acc.isLiquid) {
         const bal = decimalToNumber(acc.currentBalance);
         liquidBalance += bal;
@@ -107,8 +102,6 @@ async function calculateSafeToSpend(userId) {
       }
     }
   } else {
-    // Fallback to legacy Liquid cash model if no accounts set up yet
-    const legacyLiquid = await Liquid.findOne({ userId });
     liquidBalance = legacyLiquid ? Number(legacyLiquid.balance || 0) : 0;
     if (liquidBalance > 0) {
       liquidAccounts.push({
@@ -120,24 +113,23 @@ async function calculateSafeToSpend(userId) {
     }
   }
 
-  // Round to 2 decimal places
   liquidBalance = Math.round(liquidBalance * 100) / 100;
 
-  // 3. Recurring obligations for active cycle
-  const obligations = await RecurringObligation.find({ userId, isActive: true });
-
-  // Find all non-deleted expenses in this cycle that link to an obligation
-  const cycleObligationExpenses = await Expense.find({
-    userId,
-    isDeleted: { $ne: true },
-    date: { $gte: cycleStart, $lte: cycleEnd },
-    obligationId: { $ne: null },
-  });
-
   const paidByObligationId = {};
-  for (const exp of cycleObligationExpenses) {
-    const obId = exp.obligationId.toString();
-    paidByObligationId[obId] = (paidByObligationId[obId] || 0) + Number(exp.amount || 0);
+  let reservedSavings = 0;
+
+  for (const exp of cycleExpenses || []) {
+    if (!exp || exp.isDeleted) continue;
+    const d = new Date(exp.date);
+    if (d < cycleStart || d > cycleEnd) continue;
+
+    if (exp.obligationId) {
+      const obId = exp.obligationId.toString();
+      paidByObligationId[obId] = (paidByObligationId[obId] || 0) + Number(exp.amount || 0);
+    }
+    if (exp.category === "Savings") {
+      reservedSavings += Number(exp.amount || 0);
+    }
   }
 
   let totalObligations = 0;
@@ -145,13 +137,16 @@ async function calculateSafeToSpend(userId) {
   let remainingObligations = 0;
   const obligationItems = [];
 
-  for (const ob of obligations) {
+  for (const ob of obligations || []) {
+    if (!ob || ob.isActive === false) continue;
     const amount = decimalToNumber(ob.amount);
     totalObligations += amount;
 
     const paidInCycle = paidByObligationId[ob._id.toString()] || 0;
-    // Also consider if lastPaidDate is within this cycle
-    const isPaidRecently = ob.lastPaidDate && ob.lastPaidDate >= cycleStart && ob.lastPaidDate <= cycleEnd;
+    const isPaidRecently =
+      ob.lastPaidDate &&
+      new Date(ob.lastPaidDate) >= cycleStart &&
+      new Date(ob.lastPaidDate) <= cycleEnd;
     const effectivePaid = Math.max(paidInCycle, isPaidRecently ? amount : 0);
 
     paidObligations += effectivePaid;
@@ -172,26 +167,14 @@ async function calculateSafeToSpend(userId) {
   }
 
   remainingObligations = Math.round(remainingObligations * 100) / 100;
-
-  // 4. Savings already allocated or reserved this cycle
-  const savingsExpenses = await Expense.find({
-    userId,
-    isDeleted: { $ne: true },
-    date: { $gte: cycleStart, $lte: cycleEnd },
-    category: "Savings",
-  });
-
-  const reservedSavings = savingsExpenses.reduce((sum, exp) => sum + Number(exp.amount || 0), 0);
   const remainingSavingsGoal = Math.max(0, Math.round((savingsGoal - reservedSavings) * 100) / 100);
 
-  // 5. Raw Safe-to-Spend
-  // RawSafeToSpend = LiquidBalance - RemainingObligations - RemainingSavingsGoal - SafetyBuffer
-  const rawSafeToSpend = Math.round((liquidBalance - remainingObligations - remainingSavingsGoal - safetyBuffer) * 100) / 100;
+  const rawSafeToSpend =
+    Math.round((liquidBalance - remainingObligations - remainingSavingsGoal - safetyBuffer) * 100) / 100;
   const monthSafeToSpend = Math.max(0, rawSafeToSpend);
   const dailySafeToSpend = Math.max(0, Math.round((monthSafeToSpend / remainingDays) * 100) / 100);
   const shortfall = rawSafeToSpend < 0 ? Math.abs(rawSafeToSpend) : 0;
 
-  // Status calculation
   let status = "ON_TRACK";
   if (rawSafeToSpend < 0) {
     status = "SHORTFALL";
@@ -239,7 +222,41 @@ async function calculateSafeToSpend(userId) {
   };
 }
 
+/**
+ * Calculates Safe-to-Spend for a user with parallel indexed queries.
+ */
+async function calculateSafeToSpend(userId, referenceDate = new Date()) {
+  const budgetCycle = await BudgetCycle.findOne({ userId }).lean();
+  const cycleStartDay = budgetCycle?.cycleStartDay || 1;
+  const { cycleStart, cycleEnd } = getCycleDates(cycleStartDay, referenceDate);
+
+  const [accounts, obligations, cycleExpenses] = await Promise.all([
+    Account.find({ userId, isActive: true }).lean(),
+    RecurringObligation.find({ userId, isActive: true }).lean(),
+    Expense.find({
+      userId,
+      isDeleted: { $ne: true },
+      date: { $gte: cycleStart, $lte: cycleEnd },
+    })
+      .select("amount category obligationId date isDeleted")
+      .lean(),
+  ]);
+
+  const legacyLiquid =
+    accounts && accounts.length > 0 ? null : await Liquid.findOne({ userId }).lean();
+
+  return computeSafeToSpendFromRecords({
+    budgetCycle,
+    accounts,
+    legacyLiquid,
+    obligations,
+    cycleExpenses,
+    referenceDate,
+  });
+}
+
 module.exports = {
   calculateSafeToSpend,
+  computeSafeToSpendFromRecords,
   getCycleDates,
 };

@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { getActiveConnection } = require("./dbContext");
 
 /**
  * Determines whether a Mongoose/Mongo error indicates a standalone server
@@ -22,7 +23,10 @@ function isStandaloneTopologyError(err) {
  * Supports custom `sessionFactory` injection for deterministic unit/integration testing.
  */
 async function runInTransaction(work, options = {}) {
-  const startSessionFn = options.startSession || (() => mongoose.startSession());
+  const activeConn = getActiveConnection();
+  const startSessionFn =
+    options.startSession ||
+    (() => (activeConn ? activeConn.startSession() : mongoose.startSession()));
   const requireTransaction =
     options.requireTransaction !== undefined
       ? options.requireTransaction

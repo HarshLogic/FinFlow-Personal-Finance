@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const { Stock } = require("../models");
 const ledgerService = require("../services/financialLedgerService");
+const { isDemoContext } = require("../services/dbContext");
 const dotenv = require("dotenv");
 dotenv.config();
 
@@ -26,7 +27,7 @@ router.post("/", async (req, res) => {
     const keyword = stockData.ticker;
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    if (process.env.ALPHA_VANTAGE_API_KEY && keyword) {
+    if (!isDemoContext() && process.env.ALPHA_VANTAGE_API_KEY && keyword) {
       try {
         const tickerResponse = await fetch(
           `https://www.alphavantage.co/query?function=SYMBOL_SEARCH&keywords=${keyword}&apikey=${process.env.ALPHA_VANTAGE_API_KEY}`

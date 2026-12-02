@@ -12,17 +12,8 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import {
-  getSummary,
-  getExpenseAnalytics,
-  getSafeToSpend,
-  getAccounts,
-  getSplits,
-  getSplitsSummary,
-  getMonthlyReportsHistory,
-  getSimulationHistory,
-  getFinancialFoundation,
-} from "../api";
+import { getSummaryBootstrap } from "../api";
+import { useAuth } from "../context/AuthContext";
 import {
   fmt,
   pct,
@@ -49,6 +40,7 @@ import {
 } from "lucide-react";
 
 export default function Dashboard({ C, currency, setPage }) {
+  const auth = useAuth();
   const [summary, setSummary] = useState(null);
   const [analytics, setAnalytics] = useState([]);
   const [safeData, setSafeData] = useState(null);
@@ -63,75 +55,37 @@ export default function Dashboard({ C, currency, setPage }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  const applyBootstrapPayload = (boot) => {
+    if (!boot) return;
+    if (boot.summary) setSummary(boot.summary);
+    if (boot.analytics) setAnalytics(boot.analytics || []);
+    if (boot.safeToSpend !== undefined) setSafeData(boot.safeToSpend || null);
+    if (boot.accounts) setAccounts(boot.accounts || []);
+    if (boot.splits) setSplits(boot.splits || []);
+    if (boot.splitsSummary !== undefined) setSplitsSummary(boot.splitsSummary || null);
+    if (boot.latestReport !== undefined) setLatestReport(boot.latestReport || null);
+    if (boot.latestSimulation !== undefined) setLatestSimulation(boot.latestSimulation || null);
+    if (boot.foundation !== undefined) setFoundation(boot.foundation || null);
+  };
+
   // =====================================================
-  // LOAD DASHBOARD DATA
+  // LOAD DASHBOARD DATA (Single deduplicated bootstrap)
   // =====================================================
-  const load = async () => {
-    setLoading(true);
+  const load = async (allowCachedDemoBootstrap = false) => {
     setError(null);
+    if (allowCachedDemoBootstrap) {
+      const preloaded = auth?.consumeInitialBootstrap?.();
+      if (preloaded) {
+        applyBootstrapPayload(preloaded);
+        setLoading(false);
+        return;
+      }
+    }
 
+    setLoading(true);
     try {
-      const [
-        summaryRes,
-        analyticsRes,
-        safeRes,
-        accountsRes,
-        splitsRes,
-        splitsSummaryRes,
-        reportsRes,
-        simulationsRes,
-        foundationRes,
-      ] = await Promise.allSettled([
-        getSummary(),
-        getExpenseAnalytics(),
-        getSafeToSpend(),
-        getAccounts(),
-        getSplits(),
-        getSplitsSummary(),
-        getMonthlyReportsHistory(),
-        getSimulationHistory(),
-        getFinancialFoundation(),
-      ]);
-
-      if (summaryRes.status === "fulfilled") {
-        setSummary(summaryRes.value.data);
-      } else {
-        console.error("Summary error:", summaryRes.reason);
-      }
-
-      if (analyticsRes.status === "fulfilled") {
-        setAnalytics(analyticsRes.value.data || []);
-      }
-
-      if (safeRes.status === "fulfilled") {
-        setSafeData(safeRes.value.data?.data || null);
-      } else {
-        console.error("Safe-to-Spend error:", safeRes.reason);
-      }
-
-      if (accountsRes.status === "fulfilled") {
-        setAccounts(accountsRes.value.data || []);
-      }
-
-      if (splitsRes.status === "fulfilled") {
-        setSplits(splitsRes.value.data || []);
-      }
-
-      if (splitsSummaryRes.status === "fulfilled") {
-        setSplitsSummary(splitsSummaryRes.value.data || null);
-      }
-
-      if (reportsRes.status === "fulfilled" && reportsRes.value.data?.history?.length > 0) {
-        setLatestReport(reportsRes.value.data.history[0]);
-      }
-
-      if (simulationsRes.status === "fulfilled" && simulationsRes.value.data?.history?.length > 0) {
-        setLatestSimulation(simulationsRes.value.data.history[0]);
-      }
-
-      if (foundationRes.status === "fulfilled" && foundationRes.value.data?.data) {
-        setFoundation(foundationRes.value.data.data);
-      }
+      const res = await getSummaryBootstrap();
+      applyBootstrapPayload(res.data);
     } catch (e) {
       console.error("Dashboard error:", e);
       setError(e.response?.data?.error || "Failed to load dashboard");
@@ -141,7 +95,8 @@ export default function Dashboard({ C, currency, setPage }) {
   };
 
   useEffect(() => {
-    load();
+    load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // =====================================================

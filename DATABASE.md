@@ -193,6 +193,13 @@ erDiagram
 - **Collection:** `audittrails`
 - **Fields:** `userId`, `entityType`, `entityId`, `action`, `beforeState`: `Mixed`, `afterState`: `Mixed`, `effects`: `Mixed`, `timestamp`: `Date`.
 
+### 3.15 `DemoSession` & `DemoPoolLock` (Isolated Demo Database Only)
+- **Collections:** `demosessions` and `demopoollocks` (stored exclusively on dedicated `DEMO_MONGO_URI` connection, never in production `finflow` database).
+- **`DemoSession` Fields:** `sessionId` (Unique), `userId` (`demo_<sessionId>`, Unique), `status` (`INITIALIZING`, `READY`, `ACTIVE`, `EXPIRED`, `ENDED`, `RESETTING`, `CLEANED`, `FAILED`), `seedVersion`, `seedMonthKey`, `isPoolPrewarm`, `currency`, `createdByIpHash`, `resetCount`, `claimedAt`, `expiresAt` (nullable until claimed, Indexed), `lastActiveAt`, `errorReason`, `bootstrapSnapshot`.
+- **`DemoSession` Compound Indexes:** `{ status: 1, seedVersion: 1, seedMonthKey: 1, createdAt: 1 }` (covers atomic FIFO pool claim without in-memory sort) and `{ expiresAt: 1, status: 1 }`.
+- **`DemoPoolLock` Fields:** `lockKey` (`"pool_replenish"`, Unique), `ownerId`, `lockedUntil`, `updatedAt` — coordinates single-writer asynchronous pool replenishment across horizontal backend instances without external Redis dependencies.
+- **Additional Query Indexes Optimized:** `Account` (`{ userId: 1, isActive: 1, createdAt: 1 }`) and `SplitExpense` (`{ userId: 1, createdAt: -1 }`) eliminate in-memory `SORT` stages on dashboard bootstrap queries.
+
 ---
 
 ## 4. Database Risk Status & Safeguards
@@ -202,5 +209,5 @@ erDiagram
 | **DB-01** | Inconsistent Precision | Legacy `Expense.amount` / `Income.amount` remain `Number` for API compatibility while ledger fields use `Decimal128`. | Normalized via integer-paise arithmetic (`toPaise` / `fromPaise`) in `FinancialLedgerService` and `BalanceAdjustment`. |
 | **DB-02** | Concurrency / Race Condition | Previously read-modify-write balance updates on `Account`. | **RESOLVED:** Atomic conditional `$inc` + `$gte` / `$lte` filters inside `applyAccountDelta` and `SplitExpense` settlement. |
 | **DB-03** | Lack of Atomic Sessions | Previously sequential non-transactional writes across collections. | **RESOLVED:** Wrapped in `runInTransaction` (`session.withTransaction`) across `FinancialLedgerService`. |
-| **DB-04** | Missing Compound Indexes | `FixedDeposit` and `MutualFund` historical list indexes. | P3 index optimization queued for future maintenance. |
+| **DB-04** | Compound Query Indexes | Sort & pool lookup compound indexes (`Account`, `SplitExpense`, `DemoSession`). | **RESOLVED** for hot Dashboard & Demo Pool paths (`IXSCAN` verified via `explain("executionStats")`); monitor `FixedDeposit`/`MutualFund` as volume scales. |
 | **DB-05** | Pagination Guards | Enforce pagination (`limit(50)` / `limit(100)`) across high-volume ledger queries. | Enforced in `/api/ledger/transactions` and `/api/expenses`. |

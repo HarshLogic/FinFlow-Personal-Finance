@@ -17,6 +17,10 @@ export default function WhoOwesMeWidget({
 
   const [addForm, setAddForm] = useState({
     borrowerName: "",
+    splitMode: "DIRECT", // DIRECT | EQUAL | PERCENT
+    totalBill: "",
+    participants: "2",
+    percentage: "50",
     amount: "",
     dueDate: "",
     notes: "",
@@ -58,7 +62,16 @@ export default function WhoOwesMeWidget({
         notes: addForm.notes.trim(),
       });
       setShowAdd(false);
-      setAddForm({ borrowerName: "", amount: "", dueDate: "", notes: "" });
+      setAddForm({
+        borrowerName: "",
+        splitMode: "DIRECT",
+        totalBill: "",
+        participants: "2",
+        percentage: "50",
+        amount: "",
+        dueDate: "",
+        notes: "",
+      });
       onRefresh();
     } catch (err) {
       setError(err.response?.data?.error || "Failed to add split");
@@ -356,6 +369,101 @@ export default function WhoOwesMeWidget({
               </div>
 
               <div>
+                <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>
+                  Split Calculation Mode
+                </label>
+                <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                  {[
+                    { id: "DIRECT", label: "Fixed ₹" },
+                    { id: "EQUAL", label: "Equal ÷ N" },
+                    { id: "PERCENT", label: "Percent %" },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        const total = Number(addForm.totalBill) || 0;
+                        let nextAmt = addForm.amount;
+                        if (m.id === "EQUAL" && total > 0) {
+                          const ppl = Math.max(2, Number(addForm.participants) || 2);
+                          nextAmt = String(round2(total / ppl));
+                        } else if (m.id === "PERCENT" && total > 0) {
+                          const pc = Math.max(0, Math.min(100, Number(addForm.percentage) || 50));
+                          nextAmt = String(round2((total * pc) / 100));
+                        }
+                        setAddForm({ ...addForm, splitMode: m.id, amount: nextAmt });
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: "6px 8px",
+                        borderRadius: 7,
+                        border: `1px solid ${addForm.splitMode === m.id ? (C.accent || C.gold) : C.border}`,
+                        background: addForm.splitMode === m.id ? (C.accent || C.gold) + "20" : C.card,
+                        color: addForm.splitMode === m.id ? (C.accent || C.gold) : C.muted,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {addForm.splitMode !== "DIRECT" && (
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      placeholder="Total bill (₹)"
+                      value={addForm.totalBill}
+                      onChange={(e) => {
+                        const tb = e.target.value;
+                        const total = Number(tb) || 0;
+                        const calc =
+                          addForm.splitMode === "EQUAL"
+                            ? total / Math.max(2, Number(addForm.participants) || 2)
+                            : (total * Math.max(0, Math.min(100, Number(addForm.percentage) || 50))) / 100;
+                        setAddForm({ ...addForm, totalBill: tb, amount: total > 0 ? String(round2(calc)) : "" });
+                      }}
+                      style={{ width: "100%", padding: "7px 9px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.text, fontSize: 12 }}
+                    />
+                    {addForm.splitMode === "EQUAL" ? (
+                      <input
+                        type="number"
+                        min="2"
+                        step="1"
+                        placeholder="People (e.g. 2)"
+                        value={addForm.participants}
+                        onChange={(e) => {
+                          const ppl = e.target.value;
+                          const total = Number(addForm.totalBill) || 0;
+                          const calc = total > 0 ? round2(total / Math.max(2, Number(ppl) || 2)) : "";
+                          setAddForm({ ...addForm, participants: ppl, amount: calc ? String(calc) : addForm.amount });
+                        }}
+                        style={{ width: "100%", padding: "7px 9px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.text, fontSize: 12 }}
+                      />
+                    ) : (
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        step="any"
+                        placeholder="Borrower %"
+                        value={addForm.percentage}
+                        onChange={(e) => {
+                          const pc = e.target.value;
+                          const total = Number(addForm.totalBill) || 0;
+                          const calc = total > 0 ? round2((total * Math.max(0, Math.min(100, Number(pc) || 0))) / 100) : "";
+                          setAddForm({ ...addForm, percentage: pc, amount: calc ? String(calc) : addForm.amount });
+                        }}
+                        style={{ width: "100%", padding: "7px 9px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.text, fontSize: 12 }}
+                      />
+                    )}
+                  </div>
+                )}
+
                 <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>
                   Amount Owed (₹) *
                 </label>

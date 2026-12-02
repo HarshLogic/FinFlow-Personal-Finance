@@ -1,7 +1,22 @@
 import { useState } from "react";
 import { CATEGORIES, fmt, round2, generateIdempotencyKey } from "../shared";
 import { parseSMS, quickAddExpense } from "../api";
-import { Sparkles, AlertCircle, X } from "lucide-react";
+import { Sparkles, AlertCircle, X, ShieldAlert } from "lucide-react";
+
+const SAMPLE_SMS_MESSAGES = [
+  {
+    label: "HDFC UPI Merchant",
+    text: "INR 1,250.00 debited from HDFC A/c XX1234 via UPI towards Sample Merchant on 18-11-2026. Ref: SAMPLE9012.",
+  },
+  {
+    label: "SBI Food Delivery",
+    text: "Rs.485.00 debited from your SBI A/c via UPI to FreshMart Groceries. Ref: DEMO4410.",
+  },
+  {
+    label: "Axis Coffee Shop",
+    text: "Spent INR 320.00 using Axis Debit Card at Artisan Coffee House. Ref: DEMO8821.",
+  },
+];
 
 export default function QuickPasteModal({ C, currency, isOpen, onClose, onSaved, accounts = [] }) {
   const [smsText, setSmsText] = useState("");
@@ -157,6 +172,48 @@ export default function QuickPasteModal({ C, currency, isOpen, onClose, onSaved,
 
         {/* Paste Area */}
         <div style={{ marginBottom: 16 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "7px 10px",
+              borderRadius: 8,
+              background: `${C.gold}14`,
+              border: `1px solid ${C.gold}33`,
+              color: C.muted,
+              fontSize: 11,
+              marginBottom: 8,
+            }}
+          >
+            <ShieldAlert size={14} color={C.gold} style={{ flexShrink: 0 }} />
+            <span>
+              Notice: Never paste sensitive real banking details into public demos. Try a fictional sample below:
+            </span>
+          </div>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+            {SAMPLE_SMS_MESSAGES.map((sample) => (
+              <button
+                key={sample.label}
+                type="button"
+                onClick={() => setSmsText(sample.text)}
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  padding: "4px 9px",
+                  borderRadius: 999,
+                  border: `1px solid ${C.border}`,
+                  background: C.card,
+                  color: C.text,
+                  cursor: "pointer",
+                }}
+              >
+                Sample: {sample.label}
+              </button>
+            ))}
+          </div>
+
           <textarea
             rows={3}
             placeholder="e.g. Rs.450.00 debited from your account via UPI to Swiggy on 15-11-2026. Ref: 4321..."

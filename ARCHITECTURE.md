@@ -178,7 +178,8 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | **Financial Ledger Service** | `backend/services/financialLedgerService.js` | Single authoritative ACID accounting engine coordinating `INCOME`, `EXPENSE`, `TRANSFER`, `INVESTMENT_BUY/SALE`, `LOAN_RECEIVED/REPAYMENT`, `DEBT_REPAYMENT_RECEIVED`, manual `BalanceAdjustment` reconciliation, baseline confirmation, idempotency, and edit/soft-delete effect reversals. |
 | **Net Worth Service** | `backend/services/netWorthService.js` | Pure & DB-backed Net Worth engine computing `Bank + Cash + Accrued Current Investments + Other Assets + Unsettled Receivables - Outstanding Liabilities` without double counting. |
-| **ACID DB Transaction Helper** | `backend/services/dbTransaction.js` | Wraps multi-collection mutations in Mongoose replica-set sessions (`session.withTransaction`) with automatic rollback and standalone non-production fallback. |
+| **ACID DB Transaction Helper** | `backend/services/dbTransaction.js` | Wraps multi-collection mutations in Mongoose replica-set sessions (`session.withTransaction`) with request-scoped connection selection and standalone non-production fallback. |
+| **Interactive Quick Demo Engine** | `backend/services/demoSessionService.js`, `demoSeedService.js`, `demoDbManager.js`, `dbContext.js` | Isolated demo session lifecycle (`DEMO_MONGO_URI`), deterministic 6-month ledger seeding, `AsyncLocalStorage` request-scoped DB model proxies, Demo JWT namespace isolation, rate limits, and automated expiration cleanup. |
 | **Affordability Engine** | `backend/services/affordabilityEngine.js` | Computes disposable income, required emergency buffers, full payment affordability, EMI eligibility, and savings roadmaps without writing transactions. |
 | **Budget Engine** | `backend/services/budgetEngine.js` | Calculates custom budget cycle windows (1st-to-last or mid-month e.g., 25th-to-24th), aggregates cycle spend, and computes daily Safe-to-Spend. |
 | **EMI Calculator** | `backend/services/emiCalculator.js` | Deterministic reducing-balance loan arithmetic: $E = P \cdot r \cdot \frac{(1+r)^n}{(1+r)^n - 1}$ and Zero-Interest no-cost EMI scheduling. |
@@ -289,15 +290,19 @@ graph LR
     subgraph Compute ["Compute (Node.js Environment / Render / VPS)"]
         ExpressApp["Express Server (PORT 5000)"]
         CronRunner["In-process node-cron Worker"]
+        PoolWarm["Background Demo Pool Pre-Warmer (DemoPoolLock)"]
     end
 
     subgraph Data ["Data Layer (MongoDB Atlas)"]
-        MongoCluster[("MongoDB Replica Set (TLS / SCRAM-SHA-256)")]
+        MongoCluster[("Production Cluster (finflow)")]
+        DemoCluster[("Isolated Demo Cluster (finflow_demo)")]
     end
 
-    StaticAssets -->|HTTPS REST API| ExpressApp
-    ExpressApp -->|Mongoose Connection Pool (5s timeout)| MongoCluster
-    CronRunner -->|Batch Updates| MongoCluster
+    StaticAssets -->|HTTPS REST + /api/summary/bootstrap| ExpressApp
+    ExpressApp -->|Mongoose Pool| MongoCluster
+    ExpressApp -->|Atomic Pool Claim + Bulk Seed| DemoCluster
+    PoolWarm -->|Async Pre-Warm| DemoCluster
+    CronRunner -->|Production Only| MongoCluster
 ```
 
 ---

@@ -22,6 +22,19 @@ FinFlow operates as a decoupled client-server architecture:
 | `GOOGLE_CLIENT_ID`| Optional | VERIFIED | Google OAuth 2.0 Web Client ID for ID token validation. | `<id>.apps.googleusercontent.com` |
 | `ALPHA_VANTAGE_API_KEY`| Optional| VERIFIED | API key for daily stock quote cron job. | Standard API key string |
 | `NODE_ENV` | Optional | VERIFIED | Environment mode (`development`, `test`, `production`). | `production` |
+| `DEMO_ENABLED` | Optional | VERIFIED | Enables public Quick Demo when `DEMO_MONGO_URI` is provided. | `true` / `false` |
+| `DEMO_MONGO_URI` | Optional | VERIFIED | Dedicated isolated demo replica-set URI (never production DB). | `mongodb+srv://<demo-user>:<pwd>@demo-cluster/finflow_demo` |
+| `DEMO_DB_NAME` | Optional | VERIFIED | Isolated demo database name (`finflow_demo`). | `finflow_demo` |
+| `DEMO_SESSION_TTL_MINUTES`| Optional| VERIFIED | Demo session expiration lifetime in minutes. | `60` |
+| `DEMO_MAX_ACTIVE_SESSIONS`| Optional| VERIFIED | Max active concurrent demo sessions. | `25` |
+| `DEMO_SEED_VERSION` | Optional | VERIFIED | Version stamp recorded on seeded demo sessions. | `1` |
+| `DEMO_POOL_MIN_READY` | Optional | VERIFIED | Minimum pre-warmed `READY` demo sessions maintained in background pool. | `3` |
+| `DEMO_POOL_MAX_READY` | Optional | VERIFIED | Maximum pre-warmed `READY` demo sessions kept idle in pool. | `5` |
+| `DEMO_INIT_CONCURRENCY` | Optional | VERIFIED | Bounded parallel initialization concurrency limit during pool warm-up or empty fallback. | `2` |
+| `DEMO_POOL_LOCK_TTL_MS` | Optional | VERIFIED | MongoDB lease TTL (`DemoPoolLock`) preventing peer replenishment races. | `45000` |
+| `DEMO_POOL_MAX_AGE_MINUTES` | Optional | VERIFIED | Max age before idle unclaimed `READY` sessions are recycled. | `360` |
+| `DEMO_ENABLE_BACKGROUND_POOL` | Optional | VERIFIED | Enables async background pool pre-warming (`true` by default outside `test`). | `true` |
+| `DEMO_JWT_SECRET` | Optional | VERIFIED | Separate secret signing Demo JWTs (derived via HMAC if omitted). | High-entropy 64+ char string |
 
 ### 2.2 Frontend Environment Variables (`frontend/.env`)
 | Variable Name | Required | Verification Status | Purpose | Example Shape |

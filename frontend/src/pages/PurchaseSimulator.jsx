@@ -26,6 +26,11 @@ import {
   convertSimulationToGoal,
   recalculateSimulation,
   getAffordabilityProfile,
+  getSavingsGoals,
+  createSavingsGoal,
+  updateSavingsGoal,
+  contributeSavingsGoal,
+  deleteSavingsGoal,
 } from "../api";
 import { fmt, Spinner, ErrorBox } from "../shared";
 
@@ -72,18 +77,96 @@ export default function PurchaseSimulator({ C, currency = "INR" }) {
   const [goalMonthlyContrib, setGoalMonthlyContrib] = useState("");
   const [creatingGoal, setCreatingGoal] = useState(false);
   const [goalSuccessMsg, setGoalSuccessMsg] = useState("");
+  const [goals, setGoals] = useState([]);
+  const [newGoalForm, setNewGoalForm] = useState({ name: "", targetAmount: "", currentAmount: "0", monthlyContribution: "" });
+  const [showNewGoalBox, setShowNewGoalBox] = useState(false);
 
-  // 1. Initial Load: past simulations
+  // 1. Initial Load: past simulations & active savings goals
   const loadInitialData = async () => {
     try {
-      const histRes = await getSimulationHistory();
+      const promises = [getSimulationHistory()];
+      if (typeof getSavingsGoals === "function") {
+        promises.push(getSavingsGoals());
+      }
+      const [histRes, goalsRes] = await Promise.all(promises);
       if (histRes?.data?.history) {
         setHistory(histRes.data.history);
+      }
+      if (goalsRes?.data?.goals) {
+        setGoals(goalsRes.data.goals);
       }
     } catch (err) {
       console.error("Initial load error:", err);
     } finally {
       setLoadingHistory(false);
+    }
+  };
+
+  const refreshGoals = async () => {
+    if (typeof getSavingsGoals !== "function") return;
+    try {
+      const res = await getSavingsGoals();
+      setGoals(res?.data?.goals || []);
+    } catch (err) {
+      console.error("Failed to refresh goals:", err);
+    }
+  };
+
+  const handleCreateManualGoal = async (e) => {
+    e.preventDefault();
+    if (!newGoalForm.name.trim() || !Number(newGoalForm.targetAmount)) return;
+    if (typeof createSavingsGoal !== "function") return;
+    try {
+      await createSavingsGoal({
+        name: newGoalForm.name.trim(),
+        targetAmount: Number(newGoalForm.targetAmount),
+        currentAmount: Number(newGoalForm.currentAmount || 0),
+        monthlyContribution: Number(newGoalForm.monthlyContribution || 0),
+        category: "Savings",
+      });
+      setNewGoalForm({ name: "", targetAmount: "", currentAmount: "0", monthlyContribution: "" });
+      setShowNewGoalBox(false);
+      await refreshGoals();
+    } catch (err) {
+      setError(err.response?.data?.error || "Failed to create savings goal.");
+    }
+  };
+
+  const handleContributeGoal = async (goal) => {
+    if (typeof contributeSavingsGoal !== "function") return;
+    const raw = window.prompt(`Contribute towards "${goal.name}" (earmarks existing funds without double-counting Net Worth):`, "5000");
+    if (raw === null) return;
+    const amt = Number(raw);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    try {
+      await contributeSavingsGoal(goal._id, { amount: amt });
+      await refreshGoals();
+    } catch (err) {
+      setError(err.response?.data?.error || "Failed to update goal contribution.");
+    }
+  };
+
+  const handleEditGoalTarget = async (goal) => {
+    if (typeof updateSavingsGoal !== "function") return;
+    const raw = window.prompt(`Update target amount for "${goal.name}":`, String(goal.targetAmount));
+    if (raw === null) return;
+    const val = Number(raw);
+    if (!Number.isFinite(val) || val <= 0) return;
+    try {
+      await updateSavingsGoal(goal._id, { targetAmount: val });
+      await refreshGoals();
+    } catch (err) {
+      setError(err.response?.data?.error || "Failed to update goal target.");
+    }
+  };
+
+  const handleRemoveGoal = async (id) => {
+    if (typeof deleteSavingsGoal !== "function") return;
+    try {
+      await deleteSavingsGoal(id);
+      await refreshGoals();
+    } catch (err) {
+      setError(err.response?.data?.error || "Failed to delete goal.");
     }
   };
 
@@ -246,6 +329,7 @@ export default function PurchaseSimulator({ C, currency = "INR" }) {
         setHistory((prev) =>
           prev.map((item) => (item._id === simId ? { ...item, isConvertedToGoal: true } : item))
         );
+        await refreshGoals();
       }
     } catch (err) {
       alert("Failed to create goal: " + (err.response?.data?.error || err.message));
@@ -1375,6 +1459,199 @@ export default function PurchaseSimulator({ C, currency = "INR" }) {
                       }}
                     >
                       <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION 5: ACTIVE SAVINGS GOALS (Non-double-counting Earmark Tracker) */}
+      <div
+        style={{
+          background: C.surface,
+          borderRadius: 16,
+          border: `1px solid ${C.border}`,
+          padding: 24,
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: C.text, display: "flex", alignItems: "center", gap: 8 }}>
+              <Target size={18} color={C.accent || C.green} />
+              Savings Goals Tracker
+            </h3>
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>
+              Goals earmark your existing bank & investment balances cleanly without double-counting Net Worth assets.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowNewGoalBox((s) => !s)}
+            style={{
+              padding: "7px 14px",
+              borderRadius: 8,
+              border: "none",
+              background: C.accent || C.green,
+              color: "#FFFFFF",
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            {showNewGoalBox ? "Close" : "+ New Goal"}
+          </button>
+        </div>
+
+        {showNewGoalBox && (
+          <form
+            onSubmit={handleCreateManualGoal}
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+              gap: 10,
+              background: C.card,
+              padding: 14,
+              borderRadius: 12,
+              border: `1px solid ${C.border}`,
+              marginBottom: 16,
+            }}
+          >
+            <input
+              type="text"
+              placeholder="Goal Name *"
+              value={newGoalForm.name}
+              onChange={(e) => setNewGoalForm({ ...newGoalForm, name: e.target.value })}
+              style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.text, fontSize: 12 }}
+              required
+            />
+            <input
+              type="number"
+              min="1"
+              placeholder="Target ₹ *"
+              value={newGoalForm.targetAmount}
+              onChange={(e) => setNewGoalForm({ ...newGoalForm, targetAmount: e.target.value })}
+              style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.text, fontSize: 12 }}
+              required
+            />
+            <input
+              type="number"
+              min="0"
+              placeholder="Already Saved ₹"
+              value={newGoalForm.currentAmount}
+              onChange={(e) => setNewGoalForm({ ...newGoalForm, currentAmount: e.target.value })}
+              style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.text, fontSize: 12 }}
+            />
+            <input
+              type="number"
+              min="0"
+              placeholder="Monthly Target ₹"
+              value={newGoalForm.monthlyContribution}
+              onChange={(e) => setNewGoalForm({ ...newGoalForm, monthlyContribution: e.target.value })}
+              style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.text, fontSize: 12 }}
+            />
+            <button
+              type="submit"
+              style={{
+                padding: "8px 14px",
+                borderRadius: 8,
+                border: "none",
+                background: C.accent || C.green,
+                color: "#FFFFFF",
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+            >
+              Save Goal
+            </button>
+          </form>
+        )}
+
+        {goals.length === 0 ? (
+          <div style={{ textAlign: "center", color: C.muted, padding: "18px 0", fontSize: 13 }}>
+            No active savings goals yet. Create a goal or convert a purchase simulation above.
+          </div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
+            {goals.map((g) => {
+              const target = Number(g.targetAmount || 0);
+              const saved = Number(g.currentAmount || 0);
+              const pctDone = target > 0 ? Math.min(100, Math.round((saved / target) * 100)) : 0;
+              return (
+                <div
+                  key={g._id}
+                  style={{
+                    background: C.card,
+                    border: `1px solid ${C.border}`,
+                    borderRadius: 12,
+                    padding: 16,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: C.text }}>{g.name}</div>
+                      <div style={{ fontSize: 11, color: C.muted }}>
+                        {g.status === "COMPLETED" ? "Goal Reached" : `Monthly plan: ${fmt(g.monthlyContribution || 0, currency)}`}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: C.accent || C.green }}>{pctDone}%</span>
+                  </div>
+
+                  <div style={{ height: 6, borderRadius: 3, background: C.border, overflow: "hidden" }}>
+                    <div style={{ width: `${pctDone}%`, height: "100%", background: C.accent || C.green }} />
+                  </div>
+
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: C.muted, fontVariantNumeric: "tabular-nums" }}>
+                    <span>Saved: <strong style={{ color: C.text }}>{fmt(saved, currency)}</strong></span>
+                    <span>Target: <strong style={{ color: C.text }}>{fmt(target, currency)}</strong></span>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => handleContributeGoal(g)}
+                      style={{
+                        flex: 1,
+                        padding: "5px 8px",
+                        borderRadius: 6,
+                        border: "none",
+                        background: `${C.green}22`,
+                        color: C.green,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      + Contribute
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEditGoalTarget(g)}
+                      style={{
+                        padding: "5px 8px",
+                        borderRadius: 6,
+                        border: `1px solid ${C.border}`,
+                        background: C.surface,
+                        color: C.text,
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Edit Target
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveGoal(g._id)}
+                      title="Delete goal"
+                      style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", padding: 4 }}
+                    >
+                      <Trash2 size={13} />
                     </button>
                   </div>
                 </div>

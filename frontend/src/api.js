@@ -11,6 +11,7 @@ const BASE_URL =
 // Axios instance
 export const api = axios.create({
   baseURL: BASE_URL,
+  timeout: 25000,
 });
 
 api.interceptors.request.use((config) => {
@@ -20,6 +21,24 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const code = error?.response?.data?.code;
+    if (error?.response?.status === 401 && code === "DEMO_SESSION_EXPIRED" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("finflow:demo-expired", { detail: error.response.data }));
+    }
+    return Promise.reject(error);
+  }
+);
+
+// ── Interactive Demo Session ──────────────────────────────────────────────────
+export const getDemoStatus     = () => api.get("/demo/status");
+export const startDemoSession  = () => api.post("/demo/session");
+export const getDemoSession    = () => api.get("/demo/session");
+export const resetDemoSession  = () => api.post("/demo/reset");
+export const endDemoSession    = () => api.delete("/demo/session");
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 export const registerUser   = (data) => api.post("/auth/register", data);
@@ -87,8 +106,9 @@ export const getLiquid      = ()         => api.get("/liquid");
 export const updateLiquid   = (balance, extra = {}) => api.put("/liquid", { balance, ...extra });
 
 // ── Summary ───────────────────────────────────────────────────────────────────
-export const getSummary     = ()       => api.get("/summary");
-export const getProjection  = (params) => api.get("/summary/projection", { params });
+export const getSummary          = ()       => api.get("/summary");
+export const getSummaryBootstrap = ()       => api.get("/summary/bootstrap");
+export const getProjection       = (params) => api.get("/summary/projection", { params });
 
 // ── Income ────────────────────────────────────────────────────────────────────
 export const getIncome      = (params)   => api.get("/income", { params });
@@ -147,6 +167,9 @@ export const convertSimulationToGoal  = (id, data) => api.post(`/affordability/$
 export const recalculateSimulation    = (id)       => api.post(`/affordability/${id}/recalculate`);
 export const getSavingsGoals          = ()         => api.get("/affordability/goals");
 export const createSavingsGoal        = (data)     => api.post("/affordability/goals", data);
+export const updateSavingsGoal        = (id, data) => api.patch(`/affordability/goals/${id}`, data);
+export const contributeSavingsGoal    = (id, data) => api.post(`/affordability/goals/${id}/contribute`, data);
+export const deleteSavingsGoal        = (id)       => api.delete(`/affordability/goals/${id}`);
 
 // ── Financial Foundation & Rulebook ──────────────────────────────────────────
 export const getFinancialFoundation     = ()     => api.get("/financial-foundation");

@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { Schema } = mongoose;
+const { getContextModel } = require("../services/dbContext");
 
 // ── Financial Math Helpers (Exact Integer Paise/Cents Arithmetic) ─────────────
 const toPaise = (val) => {
@@ -147,7 +148,7 @@ const accountSchema = new Schema({
   version:        { type: Number, default: 0 },
 }, { timestamps: true });
 
-accountSchema.index({ userId: 1, isActive: 1 });
+accountSchema.index({ userId: 1, isActive: 1, createdAt: 1 });
 accountSchema.index({ userId: 1, name: 1 }, { unique: true });
 accountSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 
@@ -225,6 +226,7 @@ const splitExpenseSchema = new Schema({
 
 splitExpenseSchema.index({ userId: 1, status: 1 });
 splitExpenseSchema.index({ userId: 1, isDeleted: 1, status: 1 });
+splitExpenseSchema.index({ userId: 1, createdAt: -1 });
 splitExpenseSchema.index({ userId: 1, borrowerName: 1 });
 splitExpenseSchema.set("toJSON", { virtuals: true, transform: transformDecimal128 });
 
@@ -551,10 +553,45 @@ auditTrailSchema.index({ userId: 1, entityId: 1 });
 
 // ── User ───────────────────────────────────────────────────────────────────────
 const userSchema = new Schema({
-  userId:   { type: String, required: true, unique: true },
-  email:    { type: String, required: true, unique: true },
-  password: { type: String },
-  googleId: { type: String }
+  userId:      { type: String, required: true, unique: true },
+  email:       { type: String, required: true, unique: true },
+  displayName: { type: String, default: "" },
+  password:    { type: String },
+  googleId:    { type: String }
+}, { timestamps: true });
+
+// ── Demo Session Registry (Stored ONLY inside isolated Demo DB) ───────────────
+const demoSessionSchema = new Schema({
+  sessionId:         { type: String, required: true, unique: true, index: true },
+  userId:            { type: String, required: true, unique: true, index: true },
+  status: {
+    type: String,
+    enum: ["INITIALIZING", "READY", "ACTIVE", "EXPIRED", "ENDED", "RESETTING", "CLEANED", "FAILED"],
+    default: "INITIALIZING",
+    index: true,
+  },
+  seedVersion:       { type: String, default: "1" },
+  seedMonthKey:      { type: String, default: "" },
+  currency:          { type: String, default: "INR" },
+  isPoolPrewarm:     { type: Boolean, default: false },
+  createdByIpHash:   { type: String, default: "" },
+  resetCount:        { type: Number, default: 0 },
+  claimedAt:         { type: Date, default: null },
+  expiresAt:         { type: Date, default: null, index: true },
+  lastActiveAt:      { type: Date, default: Date.now },
+  errorReason:       { type: String, default: null },
+  bootstrapSnapshot: { type: Schema.Types.Mixed, default: null },
+}, { timestamps: true });
+
+demoSessionSchema.index({ status: 1, seedVersion: 1, seedMonthKey: 1, createdAt: 1 });
+demoSessionSchema.index({ expiresAt: 1, status: 1 });
+
+// ── Distributed Demo Pool Coordination Lock (Isolated Demo DB Only) ──────────
+const demoPoolLockSchema = new Schema({
+  lockKey:     { type: String, required: true, unique: true },
+  ownerId:     { type: String, required: true },
+  lockedUntil: { type: Date, required: true },
+  updatedAt:   { type: Date, default: Date.now },
 }, { timestamps: true });
 
 // ── Income ────────────────────────────────────────────────────────────────────
@@ -850,6 +887,7 @@ const financialFoundationSchema = new Schema({
     dismissedAt: { type: Date, default: null },
     version:     { type: Number, default: 1 },
   },
+  emergencyFundMonths: { type: Number, default: 6 },
 }, { timestamps: true });
 
 financialFoundationSchema.virtual("score").get(function () {
@@ -861,18 +899,68 @@ financialFoundationSchema.virtual("score").get(function () {
 
 financialFoundationSchema.set("toJSON", { virtuals: true });
 
-// ── Model Registration ────────────────────────────────────────────────────────
+// ── Model Registration & Request-Scoped Context Proxying ───────────────────────
+const SCHEMA_MAP = {
+  User:                   userSchema,
+  Income:                 incomeSchema,
+  Expense:                expenseSchema,
+  Stock:                  stockSchema,
+  MutualFund:             mutualFundSchema,
+  FixedDeposit:           fixedDepositSchema,
+  OtherAsset:             otherAssetSchema,
+  Liability:              liabilitySchema,
+  Liquid:                 liquidSchema,
+  Account:                accountSchema,
+  RecurringObligation:    recurringObligationSchema,
+  BudgetCycle:            budgetCycleSchema,
+  SplitExpense:           splitExpenseSchema,
+  MerchantMapping:        merchantMappingSchema,
+  SavingsGoal:            savingsGoalSchema,
+  PurchaseSimulation:     purchaseSimulationSchema,
+  MonthlyFinancialReport: monthlyFinancialReportSchema,
+  FinancialFoundation:    financialFoundationSchema,
+  LedgerTransaction:      ledgerTransactionSchema,
+  BalanceAdjustment:      balanceAdjustmentSchema,
+  AuditTrail:             auditTrailSchema,
+  DemoSession:            demoSessionSchema,
+  DemoPoolLock:           demoPoolLockSchema,
+};
+
 const getOrCreateModel = (name, schema) => {
   return mongoose.models[name] || mongoose.model(name, schema);
 };
 
-const Expense = getOrCreateModel("Expense", expenseSchema);
+function createModelsForConnection(connection) {
+  const registered = {};
+  for (const [name, schema] of Object.entries(SCHEMA_MAP)) {
+    registered[name] = connection.models[name] || connection.model(name, schema);
+  }
+  registered.Transaction = registered.Expense;
+  return registered;
+}
 
-module.exports = {
+function createContextModelProxy(name, prodModel) {
+  return new Proxy(prodModel, {
+    get(target, prop) {
+      const active = getContextModel(name) || target;
+      const val = Reflect.get(active, prop, active);
+      return typeof val === "function" ? val.bind(active) : val;
+    },
+    construct(target, args) {
+      const active = getContextModel(name) || target;
+      return new active(...args);
+    },
+    getPrototypeOf(target) {
+      const active = getContextModel(name) || target;
+      return Object.getPrototypeOf(active);
+    },
+  });
+}
+
+const prodModels = {
   User:                   getOrCreateModel("User", userSchema),
   Income:                 getOrCreateModel("Income", incomeSchema),
-  Expense:                Expense,
-  Transaction:            Expense,
+  Expense:                getOrCreateModel("Expense", expenseSchema),
   Stock:                  getOrCreateModel("Stock", stockSchema),
   MutualFund:             getOrCreateModel("MutualFund", mutualFundSchema),
   FixedDeposit:           getOrCreateModel("FixedDeposit", fixedDepositSchema),
@@ -891,10 +979,45 @@ module.exports = {
   LedgerTransaction:      getOrCreateModel("LedgerTransaction", ledgerTransactionSchema),
   BalanceAdjustment:      getOrCreateModel("BalanceAdjustment", balanceAdjustmentSchema),
   AuditTrail:             getOrCreateModel("AuditTrail", auditTrailSchema),
+  DemoSession:            getOrCreateModel("DemoSession", demoSessionSchema),
+  DemoPoolLock:           getOrCreateModel("DemoPoolLock", demoPoolLockSchema),
+};
+
+const Expense = createContextModelProxy("Expense", prodModels.Expense);
+
+module.exports = {
+  User:                   createContextModelProxy("User", prodModels.User),
+  Income:                 createContextModelProxy("Income", prodModels.Income),
+  Expense:                Expense,
+  Transaction:            Expense,
+  Stock:                  createContextModelProxy("Stock", prodModels.Stock),
+  MutualFund:             createContextModelProxy("MutualFund", prodModels.MutualFund),
+  FixedDeposit:           createContextModelProxy("FixedDeposit", prodModels.FixedDeposit),
+  OtherAsset:             createContextModelProxy("OtherAsset", prodModels.OtherAsset),
+  Liability:              createContextModelProxy("Liability", prodModels.Liability),
+  Liquid:                 createContextModelProxy("Liquid", prodModels.Liquid),
+  Account:                createContextModelProxy("Account", prodModels.Account),
+  RecurringObligation:    createContextModelProxy("RecurringObligation", prodModels.RecurringObligation),
+  BudgetCycle:            createContextModelProxy("BudgetCycle", prodModels.BudgetCycle),
+  SplitExpense:           createContextModelProxy("SplitExpense", prodModels.SplitExpense),
+  MerchantMapping:        createContextModelProxy("MerchantMapping", prodModels.MerchantMapping),
+  SavingsGoal:            createContextModelProxy("SavingsGoal", prodModels.SavingsGoal),
+  PurchaseSimulation:     createContextModelProxy("PurchaseSimulation", prodModels.PurchaseSimulation),
+  MonthlyFinancialReport: createContextModelProxy("MonthlyFinancialReport", prodModels.MonthlyFinancialReport),
+  FinancialFoundation:    createContextModelProxy("FinancialFoundation", prodModels.FinancialFoundation),
+  LedgerTransaction:      createContextModelProxy("LedgerTransaction", prodModels.LedgerTransaction),
+  BalanceAdjustment:      createContextModelProxy("BalanceAdjustment", prodModels.BalanceAdjustment),
+  AuditTrail:             createContextModelProxy("AuditTrail", prodModels.AuditTrail),
+  DemoSession:            createContextModelProxy("DemoSession", prodModels.DemoSession),
+  DemoPoolLock:           createContextModelProxy("DemoPoolLock", prodModels.DemoPoolLock),
+  schemas:                SCHEMA_MAP,
+  prodModels,
+  createModelsForConnection,
   toPaise,
   fromPaise,
   addMoney,
   subMoney,
   toDecimal128,
   decimalToNumber,
+  transformDecimal128,
 };

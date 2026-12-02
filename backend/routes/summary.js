@@ -1,6 +1,18 @@
 const router = require("express").Router();
 const { Expense } = require("../models");
 const { calculateNetWorth } = require("../services/netWorthService");
+const { getDashboardBootstrapData } = require("../services/dashboardBootstrapService");
+
+// GET /api/summary/bootstrap - Single deduplicated Dashboard initialization payload
+router.get("/bootstrap", async (req, res) => {
+  try {
+    const userId = req.auth.userId;
+    const bootstrap = await getDashboardBootstrapData(userId);
+    res.json({ success: true, ...bootstrap });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
 router.get("/", async (req, res) => {
   try {

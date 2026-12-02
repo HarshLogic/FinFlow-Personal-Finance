@@ -3,6 +3,8 @@ const { User } = require("../models");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { OAuth2Client } = require("google-auth-library");
+const { getDemoConfig } = require("../services/demoConfig");
+const { authenticateDemoToken, isDemoTokenHint } = require("../middleware/auth");
 
 const JWT_SECRET = process.env.JWT_SECRET || "finflow_dev_jwt_secret_fallback_2026";
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -60,6 +62,13 @@ router.post("/login", async (req, res) => {
 
 router.post("/google", async (req, res) => {
   try {
+    const authToken = req.headers.authorization?.split(" ")[1];
+    if (authToken && isDemoTokenHint(authToken)) {
+      return res.status(403).json({
+        error: "Linking a Google account is disabled inside Interactive Demo Mode. Exit demo to sign up.",
+        code: "DEMO_RESTRICTED_ACTION",
+      });
+    }
     const { credential } = req.body;
     const ticket = await client.verifyIdToken({
       idToken: credential,
@@ -88,7 +97,28 @@ router.get("/me", async (req, res) => {
   try {
     const token = req.headers.authorization?.split(" ")[1];
     if (!token) return res.status(401).json({ error: "No token provided" });
+
+    if (isDemoTokenHint(token)) {
+      const cfg = getDemoConfig();
+      const { decoded, sessionDoc } = await authenticateDemoToken(token, cfg);
+      return res.json({
+        user: {
+          userId: decoded.userId,
+          displayName: "Demo User",
+          email: "demo@finflow.example",
+          isDemo: true,
+          demoSessionId: decoded.sessionId,
+          expiresAt: sessionDoc.expiresAt,
+          createdAt: sessionDoc.createdAt,
+          authMethod: "Interactive Demo Session",
+        },
+      });
+    }
+
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.tokenType === "DEMO_SESSION" || decoded.demo === true) {
+      return res.status(401).json({ error: "Invalid token" });
+    }
     const user = await User.findOne({ userId: decoded.userId });
     if (!user) return res.status(404).json({ error: "User not found" });
     
@@ -101,7 +131,7 @@ router.get("/me", async (req, res) => {
       } 
     });
   } catch (err) {
-    res.status(401).json({ error: "Invalid token" });
+    res.status(err.status || 401).json({ error: err.message || "Invalid token", code: err.code });
   }
 });
 
@@ -109,7 +139,16 @@ router.post("/change-password", async (req, res) => {
   try {
     const token = req.headers.authorization?.split(" ")[1];
     if (!token) return res.status(401).json({ error: "No token provided" });
+    if (isDemoTokenHint(token)) {
+      return res.status(403).json({
+        error: "Password changes and account security modifications are disabled in Demo Mode.",
+        code: "DEMO_RESTRICTED_ACTION",
+      });
+    }
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.tokenType === "DEMO_SESSION" || decoded.demo === true) {
+      return res.status(403).json({ error: "Restricted in Demo Mode", code: "DEMO_RESTRICTED_ACTION" });
+    }
     
     const { currentPassword, newPassword } = req.body;
     if (!currentPassword || !newPassword) {
